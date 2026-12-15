@@ -18,6 +18,9 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
 
 重启 `dsh web` 生效。安装后设置面板里会出现「Hooks」分区（见 [Web GUI](#web-gui)）。
 
+兼容 dsh `0.2.2-rc.3` 起的 0.2.x 与 0.3.x 两条线（`package.json` 的 `engines.dsh` 声明）；
+`0.3.0-rc.2`（Desktop）已实测：宿主路由、系统提示指引与 `settings.section` 设置页均正常。
+
 ## 配置
 
 在你的 profile 的 `cordis.patch.yml` 里添加配置块：
@@ -349,7 +352,8 @@ dsh-hooks dry-run usage/daily --field usageCacheReadTokens=90000   # 通用写�
 
 ## Web GUI
 
-安装后，dsh web 的设置面板里会出现「Hooks」分区（与「通用」「插件」平级）：
+安装后，dsh web 的设置面板里会出现「Hooks」分区（与「通用」「插件」平级）；dsh 0.2.2-rc.4 起
+插件页也会显示同一个分区（在那里关闭只回到打开前的视图，不会退出设置）。
 
 - **状态徽章**：插件版本、运行中的 profile、hook 数、历史条数，以及运行诊断（正在执行的 hook 数、失败数——失败徽章可点击，直接打开只看失败的执行历史）
 - **profile 选择器**：卡片顶部的下拉框（只列出已有的 profile，运行中的标为「（运行中）」并优先排序），决定编辑器 / 飞书连接 / 保存写到哪个 profile；选择与运行中不同时会提示「只改目标 profile」
