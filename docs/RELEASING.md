@@ -100,8 +100,10 @@ npm 包页 → Settings → Trusted Publishing → Add：
    而不带预发布号的 `^0.2.0` 在 `0.2.0-rc.x` 运行时上会被判 false（`0.2.2-rc.x` 上则通过）。
    判定失败时 preflight 会把该插件行置 `disabled`，只在启动 stderr 留一行，**服务器本身照样健康**
    （所以只看 `/degraded` 会发现不了）；`compatibility.json` 的精确豁免（`<包>@<版本>`）仍是硬撑手段。
-   本项目目前**故意不写 `engines.dsh`**，继续走更宽容的 peer 规则（可跨 rc 版本）；
-   若将来要写，范围必须覆盖预发布（`^0.2.2-rc.3` 这类），并且它会完全取代 peer 判定。
+   **0.14.9 起本项目改为显式声明 `engines.dsh`**（`^0.2.2-rc.3 || ^0.3.0-rc.2`）：0.2 → 0.3 换了次版本线，
+   旧的 `dsh-session: ^0.2.0-rc.2` peer 已覆盖不到 0.3，继续依赖 peer 只会更难自证支持范围。
+   范围必须覆盖预发布（`^0.2.2-rc.3` 这类），多个次版本线用 `||` 并列；写了它就会完全取代 peer 判定，
+   所以 peer 里的 `dsh-session` 要同步写成同一串范围（否则「写声明的人」和「读声明的人」会各说各话）。
    顺带核对客户端半边：0.2 删掉了 `@deepseek-ai/dsh-client-runtime`（`ClientContext` 改从
    `@deepseek-ai/cordis` 导入），`ctx.slots` 的类型声明改由
    `@deepseek-ai/dsh-client-ui-renderer/client` 提供，`dsh.client.inject` 也要跟着列真实存在的
@@ -117,6 +119,20 @@ npm 包页 → Settings → Trusted Publishing → Add：
    核对方法：读安装目录 `docs/upgrade-guide/README.md`，按「项目上次适配版本 → 当前运行版本」
    逐段过与本插件相关的面（Session 事件与服务、`webServer`、`systemPrompt`、client slots、
    patch 方言），再对照 0.2.2 源码确认方法/字段仍在。
+   **0.3.0-rc.2 适配（2026-12-15，分支 `fix/dsh-0.3.0-rc.2-compat`）的结论**：这一次是纯声明适配 ——
+   `src/` 与 `lib/` **零改动**（重新构建后产物逐字节不变），只需 devDeps 提到
+   `dsh-session` / `dsh-client-ui-{renderer,settings,slots}` `^0.3.0-rc.2`、`cordis ^4.2.0`、
+   `schemastery ^3.20.0`、React `^19.3.1`（0.3 的 Web/Desktop 客户端跑到 React 19，
+   guide `v0.2.3-alpha.2/react-19-client-runtime`），并补上 `engines.dsh`。
+   逐版本过 0.2.2-rc.3 → 0.3.0-rc.2 十条 guide 后，本插件用到的面（`session/event` +
+   `session/created|disposed`、`agents`/`subagents` 服务、`webServer.register({kind:'prefix'})`、
+   `systemPrompt.section()`、`settings.section` slot）**签名与语义都没变**；
+   线上证据：desktop profile 装上本地目录后，系统提示里的 dsh-hooks 指引立即注入、
+   `/dsh-hooks/status` 由 404 变 401（路由已注册、只差页面 Cookie）、客户端
+   `settings.section` 里出现 `{registrant: dsh-hooks, id: dsh-hooks, order: 100, active: true}`。
+   注意 `webServer.register` 自 `v0.2.2-rc.2` 起默认 `auth: 'required'`——网页里同源 fetch
+   带 Cookie 能过，但**用 PowerShell/curl 裸探会得到 401**，别把 401 误读成插件没加载
+   （没加载是 404）。
 10. **发版之后还有一步：把本机 profile 的插件升上去，并删掉已经过期的豁免**。
    `compatibility.json` 里的豁免是 `"<包>@<版本>"` 精确匹配，新版装上去后旧条目就是死数据，
    应直接删掉该文件并断言 `dsh plugin --profile web version-exemptions` 输出 `{}`。

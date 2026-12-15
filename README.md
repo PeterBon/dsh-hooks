@@ -18,6 +18,10 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
 
 Restart `dsh web`. The settings panel gains a "Hooks" section (see [Web GUI](#web-gui)).
 
+Compatible with dsh `0.2.2-rc.3` and later on both the 0.2.x and 0.3.x lines (see `engines.dsh`
+in `package.json`); `0.3.0-rc.2` (Desktop) is verified: host routes, the system-prompt guidance,
+and the `settings.section` settings page all load.
+
 ## Configure
 
 Add a config block to your profile's `cordis.patch.yml`:
@@ -346,7 +350,9 @@ Simulatable fields: `turn`, `step`, `durationMs`, `toolDurationMs`, `runningSuba
 
 ## Web GUI
 
-After install, the dsh web settings panel gains a "Hooks" section (beside General and Plugins):
+After install, the dsh web settings panel gains a "Hooks" section (beside General and Plugins);
+from dsh 0.2.2-rc.4 on, the Plugins page shows the same section too (closing it there returns to
+the view it was opened from rather than leaving settings):
 
 - **Status badges**: plugin version, the running profile, hook count, history count, plus live diagnostics (in-flight runs, failures — the failure badge is a button that opens the history filtered to failures)
 - **Profile selector**: the dropdown at the top of the card lists existing profiles only (the running one is labeled and sorted first); it decides which profile the editor, the Feishu flow, and saves target. Picking a different profile shows a "saves only change the target profile" warning

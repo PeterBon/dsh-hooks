@@ -23,6 +23,10 @@ allowBuilds:
 # dsh-llm's ^4.4.3 range already admits 4.6.6, but the lockfile kept the old
 # resolution, so force the patched version until the dsh chain ships a lockfile
 # that resolves it.
+# GHSA-37g9-w4hg-h9qr: ws >=8.0.0 <8.23.0 memory exhaustion via unbounded
+# automatic pong responses (via @larksuiteoapi/node-sdk). The SDK's range
+# already admits 8.23.2, but the lockfile kept 8.22.0, so force the patched
+# version like the five above.
 #
 # Audit exception, not a version override: GHSA-fc5q-39xc-vjpf (picomatch
 # <= 4.0.7 ReDoS via single-branch repeated extglobs) has no patched release on
@@ -34,9 +38,24 @@ auditConfig:
   ignoreGhsas:
     - GHSA-fc5q-39xc-vjpf
 
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/dsh-brand@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-client-ui-renderer@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-client-ui-settings@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-client-ui-slots@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-error@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-llm@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-session@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-timeout@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-typert-protocol@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-util-crypto@0.3.0-rc.2'
+  - '@deepseek-ai/dsh-util-values@0.3.0-rc.2'
+  - '@types/react@19.3.4'
+
 overrides:
   ansi-regex: ^5.0.1
   js-yaml: ^4.3.2
   source-map-js: ^1.2.2
   vite: ^7.3.7
+  ws: ^8.23.2
   zod: ^4.6.6
