@@ -52,7 +52,7 @@
     "check": "pnpm run typecheck && pnpm run typecheck:test && pnpm run test && pnpm run build"
   },
   "engines": {
-    "node": ">=24.22.3",
+    "node": ">=22",
     "dsh": "^0.2.2-rc.3 || ^0.3.0-rc.2"
   },
   "dsh": {
