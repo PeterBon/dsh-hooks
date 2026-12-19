@@ -42,8 +42,8 @@ importers:
         specifier: ^0.3.0-rc.2
         version: 0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-llm@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)(@deepseek-ai/dsh-error@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)))
       '@deepseek-ai/schemastery':
-        specifier: ^3.20.0
-        version: 3.20.0
+        specifier: ^3.20.1
+        version: 3.20.1
       '@tsdown/css':
         specifier: ^0.22.14
         version: 0.22.14(postcss@8.5.26)(tsdown@0.22.14)(yaml@2.9.1)
@@ -88,6 +88,9 @@ packages:
 
   '@deepseek-ai/cosmokit@1.10.0':
     resolution: {integrity: sha512-VsMEVAWWunVrksLYkVQAsfi/HXRswXaxzW3uP2ChLbTE6KWWXC9TbLYab3mYH2Mjrt10eIpN/+8HjhK22FQ8EQ==}
+
+  '@deepseek-ai/cosmokit@1.10.1':
+    resolution: {integrity: sha512-Bt+qKeTm3T+07KAgycJ4CovtSOBeb3XVxqDGa6tKj/UR7qaw2qFeXvGEzdfziQ2pBNSEO21myoREMI6Yy4XyxA==}
 
   '@deepseek-ai/dsh-brand@0.3.0-rc.2':
     resolution: {integrity: sha512-sX8ckQR48Qpf+0toBNTt4TnsBRDEiTapQsqrcPSdhgim3tTdhD7tiQ9ZpH5Tv3yPHdaXwlLHHoX1pbJ2p5VSng==}
@@ -149,6 +152,9 @@ packages:
 
   '@deepseek-ai/schemastery@3.20.0':
     resolution: {integrity: sha512-5jjK2uORfj3SK+mcoK+4gBCIDxuoL1mI3BQ5IDoAgRBQE98Znuxg6CBsyJAebuQY5iVbRfACFzggUg7qVW9B+Q==}
+
+  '@deepseek-ai/schemastery@3.20.1':
+    resolution: {integrity: sha512-VO/7ZNkNYFUgyZu/ncJBvBmSI6K9WIdUbPByaFxHHANPS+89XTOYBNffU3MWJv6V9ZT0LfmaQDHzW8G8zrxZOQ==}
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -1663,6 +1669,8 @@ snapshots:
 
   '@deepseek-ai/cosmokit@1.10.0': {}
 
+  '@deepseek-ai/cosmokit@1.10.1': {}
+
   '@deepseek-ai/dsh-brand@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)':
     dependencies:
       '@deepseek-ai/cordis': 4.2.0
@@ -1674,7 +1682,7 @@ snapshots:
   '@deepseek-ai/dsh-client-ui-settings@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)':
     dependencies:
       '@deepseek-ai/cordis': 4.2.0
-      '@deepseek-ai/schemastery': 3.20.0
+      '@deepseek-ai/schemastery': 3.20.1
 
   '@deepseek-ai/dsh-client-ui-slots@0.3.0-rc.2(@deepseek-ai/cordis@4.2.0)':
     dependencies:
@@ -1726,6 +1734,11 @@ snapshots:
   '@deepseek-ai/schemastery@3.20.0':
     dependencies:
       '@deepseek-ai/cosmokit': 1.10.0
+      '@standard-schema/spec': 1.1.0
+
+  '@deepseek-ai/schemastery@3.20.1':
+    dependencies:
+      '@deepseek-ai/cosmokit': 1.10.1
       '@standard-schema/spec': 1.1.0
 
   '@esbuild/aix-ppc64@0.28.2':
