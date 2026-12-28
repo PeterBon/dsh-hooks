@@ -18,6 +18,8 @@ allowBuilds:
 # GHSA-587h-7wmj-h5pm: vite >=7.0.0 <=7.3.6 launch-editor fs.existsSync bypass on
 # Windows (via vitest -> vite). vitest's peer range already admits 7.3.7, but the
 # lockfile kept the old resolution, so force the patched version.
+# GHSA-p4f5-76q4-ffq7: vite >=7.0.0 <7.3.8 dev-server RCE (via vitest -> vite);
+# the lockfile kept 7.3.7, so move the override to the patched line.
 # GHSA-mrhx-c7xc-m3w5: zod <4.6.6 memory exhaustion while validating oversized
 # constrained collections (via @deepseek-ai/dsh-session -> @deepseek-ai/dsh-llm).
 # dsh-llm's ^4.4.3 range already admits 4.6.6, but the lockfile kept the old
@@ -27,6 +29,9 @@ allowBuilds:
 # automatic pong responses (via @larksuiteoapi/node-sdk). The SDK's range
 # already admits 8.23.2, but the lockfile kept 8.22.0, so force the patched
 # version like the five above.
+# GHSA-6746-99mh-37fc (axios >=1.7.6 <1.21.0) and GHSA-26pv-57r2-4g6r
+# (axios <1.22.0) reach us through @larksuiteoapi/node-sdk; the lockfile kept
+# 1.20.0, so force the patched line like the others above.
 #
 # Audit exception, not a version override: GHSA-fc5q-39xc-vjpf (picomatch
 # <= 4.0.7 ReDoS via single-branch repeated extglobs) has no patched release on
@@ -56,6 +61,7 @@ overrides:
   ansi-regex: ^5.0.1
   js-yaml: ^4.3.2
   source-map-js: ^1.2.2
-  vite: ^7.3.7
+  vite: ^7.3.8
+  axios: ^1.22.0
   ws: ^8.23.2
   zod: ^4.6.6

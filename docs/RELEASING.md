@@ -100,7 +100,8 @@ npm 包页 → Settings → Trusted Publishing → Add：
    而不带预发布号的 `^0.2.0` 在 `0.2.0-rc.x` 运行时上会被判 false（`0.2.2-rc.x` 上则通过）。
    判定失败时 preflight 会把该插件行置 `disabled`，只在启动 stderr 留一行，**服务器本身照样健康**
    （所以只看 `/degraded` 会发现不了）；`compatibility.json` 的精确豁免（`<包>@<版本>`）仍是硬撑手段。
-   **0.14.9 起本项目改为显式声明 `engines.dsh`**（`^0.2.2-rc.3 || ^0.3.0-rc.2`）：0.2 → 0.3 换了次版本线，
+   **0.14.9 起本项目改为显式声明 `engines.dsh`**（当前为 `^0.2.2-rc.3 || ^0.3.0-rc.2 || ^0.4.0-rc.1`，
+   0.4 线随 0.4.0-rc.1 适配追加）：0.2 → 0.3 换了次版本线，
    旧的 `dsh-session: ^0.2.0-rc.2` peer 已覆盖不到 0.3，继续依赖 peer 只会更难自证支持范围。
    范围必须覆盖预发布（`^0.2.2-rc.3` 这类），多个次版本线用 `||` 并列；写了它就会完全取代 peer 判定，
    所以 peer 里的 `dsh-session` 要同步写成同一串范围（否则「写声明的人」和「读声明的人」会各说各话）。
@@ -133,6 +134,34 @@ npm 包页 → Settings → Trusted Publishing → Add：
    注意 `webServer.register` 自 `v0.2.2-rc.2` 起默认 `auth: 'required'`——网页里同源 fetch
    带 Cookie 能过，但**用 PowerShell/curl 裸探会得到 401**，别把 401 误读成插件没加载
    （没加载是 404）。
+   **0.4.0-rc.1 适配（2026-12-28，分支 `fix/dsh-0.4.0-rc.1-compat`）的结论**：同样是纯声明适配 ——
+   `src/` 与 `lib/` **零改动**（tsc + tsdown 重新构建后 `git diff -- lib` 为空），548 个单测全过。
+   devDeps 对齐 0.4.0-rc.1：`dsh-session` / `dsh-client-ui-{renderer,settings,slots}` `^0.4.0-rc.1`、
+   `cordis ^4.3.0`（0.4 各包 peer 要求 `~4.3.0`）、`schemastery ^3.21.0`（渲染层依赖 `~3.21.0`）、
+   React 仍是 `^19.3.1`；`engines.dsh` 追加 `|| ^0.4.0-rc.1`，peer 的 `dsh-session` 同步成同一串范围。
+   逐版本过 0.3.0-rc.2 → 0.4.0-rc.1 的 guide（`v0.3.0-rc.2`、`rc.3`、`rc.4`、`v0.4.0-alpha.1`、
+   `alpha.2`、`alpha.3`）后，涉及本插件可能用到的面均不触及：Cordis 监听器第三参改 `EventOptions`
+   （本插件没传第三参）、关联服务键名 `remote.x` 改 `remote:x`（本插件只用 `sessions`/`slots` 与
+   `ctx.get('webServer'|'systemPrompt'|'agents'|'subagents')` 这类普通键）、`agent/request-finish`
+   取代 `agent/request-error`（未监听后者）、`agentCarrier`/`parentAgentOptionsForDelegation`
+   不再导出、`ctx.agentLoop.create()`、`session/page` 移除（本插件走 `session/event` 与自身 HTTP 路由）、
+   transcript 宽度变量（只渲染 `settings.section`，不在 Chat 正文）；其余 CUA、compaction、pi-ai、
+   forge、workspace、session search/fork/persistence、tool registry、workflow/Ralph 等与本插件无关。
+   对照运行版 0.4.0-rc.1 的 `src/` 源码确认上述宿主面仍在且兼容：`session/event` +
+   `session/created|disposed` 仍由 `dsh-session-store` 发出；`Session` 仍有
+   `snapshotEvents`/`ownEvents`/`inheritedEventCount`/`header`；`AgentRegistry` 服务名仍是 `agents`
+   且 `get(id)`/`list()` 与 `Agent { id, status, session }` 不变；`subagents.listDescendants(rootId)`
+   仍返回 `kind: 'child' | 'diagnostic'` 的行；`webServer.register({ kind, path, handler })` 签名不变
+   （handler 多一个可选 `peer` 参数，`auth` 默认仍 required）；`systemPrompt.section({ name, order, text })`
+   仍返回 disposer；客户端 `settings.section` slot 与 `ctx.slots.inject/register` 签名不变；
+   `approval/asked|decided`、`session/title` 的载荷字段一致。
+   运行时证据（不打扰正在运行的 desktop profile）：把 `DSH_HOME` 指向临时目录，用
+   `--from-default-profile web` 建一次性 profile，`npm pack` 产物经 `dsh plugin add` 装入后启动
+   `dsh --profile hooksverify --port 0 --no-open`：stderr 为空（无 `disabling profile plugin`）；
+   未带 Cookie 访问 `/dsh-hooks/status` 得 401，用该实例打印的 token 换 Cookie 后得 200 与
+   `{ name: 'dsh-hooks', version: '0.14.9', ... }`，证明 preflight 接受 0.4.0-rc.1 且 `apply` 完成路由注册。
+   客户端设置页本次未在浏览器实点，由 `settings.section` 类型/契约核对与单测覆盖；
+   本机 desktop profile 仍装着 npm 上的 dsh-hooks 0.14.9，待新版本发布后再升级。
 10. **发版之后还有一步：把本机 profile 的插件升上去，并删掉已经过期的豁免**。
    `compatibility.json` 里的豁免是 `"<包>@<版本>"` 精确匹配，新版装上去后旧条目就是死数据，
    应直接删掉该文件并断言 `dsh plugin --profile web version-exemptions` 输出 `{}`。

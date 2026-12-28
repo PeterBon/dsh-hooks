@@ -18,8 +18,9 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
 
 重启 `dsh web` 生效。安装后设置面板里会出现「Hooks」分区（见 [Web GUI](#web-gui)）。
 
-兼容 dsh `0.2.2-rc.3` 起的 0.2.x 与 0.3.x 两条线（`package.json` 的 `engines.dsh` 声明）；
-`0.3.0-rc.2`（Desktop）已实测：宿主路由、系统提示指引与 `settings.section` 设置页均正常。
+兼容 dsh `0.2.2-rc.3` 起的 0.2.x、0.3.x 与 0.4.x 三条线（`package.json` 的 `engines.dsh` 声明）；
+`0.4.0-rc.1` 已实测：插件正常加载、`/dsh-hooks/*` 宿主路由正常响应。源码自 `0.3.0-rc.2`
+（Desktop）起未变，当时已实测系统提示指引与 `settings.section` 设置页正常。
 
 ## 配置
 

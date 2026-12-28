@@ -18,9 +18,10 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
 
 Restart `dsh web`. The settings panel gains a "Hooks" section (see [Web GUI](#web-gui)).
 
-Compatible with dsh `0.2.2-rc.3` and later on both the 0.2.x and 0.3.x lines (see `engines.dsh`
-in `package.json`); `0.3.0-rc.2` (Desktop) is verified: host routes, the system-prompt guidance,
-and the `settings.section` settings page all load.
+Compatible with dsh `0.2.2-rc.3` and later on the 0.2.x, 0.3.x and 0.4.x lines (see `engines.dsh`
+in `package.json`); `0.4.0-rc.1` is verified: the plugin loads and its `/dsh-hooks/*` host routes
+respond. Source is unchanged since `0.3.0-rc.2` (Desktop), where the system-prompt guidance and
+the `settings.section` settings page were also verified.
 
 ## Configure
 
