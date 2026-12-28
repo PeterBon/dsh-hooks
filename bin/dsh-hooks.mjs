@@ -24,6 +24,8 @@
  * the terminal QR rendering, the browser opener, and the argument parsing.
  */
 import { spawn } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import QRCode from 'qrcode'
 import { loadHistoryPath, runDryRun } from '../lib/dry-run.js'
 import { formatTailRecord, HistoryTailer, matchesTailFilter } from '../lib/tail.js'
@@ -216,7 +218,12 @@ export async function tailHistory(options = {}) {
 
 function isDirectRun() {
   try {
-    return process.argv[1] !== undefined && import.meta.url === new URL(`file:///${process.argv[1].replace(/\\/g, '/')}`).href
+    // Compare resolved real paths rather than building a file:// URL by hand:
+    // a leading slash on POSIX used to produce `file:////…` (never equal to
+    // `import.meta.url`), and an npm `.bin` symlink makes argv[1] differ from
+    // the module's own URL even on Windows. realpathSync resolves both the
+    // symlink and path normalization on every platform.
+    return process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
   } catch {
     return false
   }
