@@ -38,6 +38,10 @@ function writePatch(hooks: unknown[]) {
           const spec = h as Record<string, unknown>
           let yaml = `      - on: ${JSON.stringify(spec.on)}`
           if (spec.when) yaml += `\n        when: ${JSON.stringify(spec.when)}`
+          if (Array.isArray(spec.projects)) {
+            yaml += '\n        projects:'
+            for (const pattern of spec.projects) yaml += `\n          - ${JSON.stringify(pattern)}`
+          }
           if (spec.run) yaml += `\n        run: ${JSON.stringify(spec.run)}`
           if (spec.match) {
             // Flow style keeps the helper tiny; YAML accepts JSON here.
@@ -83,6 +87,11 @@ describe('loadHooks', () => {
       'utf8',
     )
     expect(() => loadHooks('web', { patchFile: patch })).toThrow()
+  })
+
+  it('validates hook-level projects globs at load time', () => {
+    const bad = writePatch([{ on: 'turn/end', run: 'x', projects: ['relative/path'] }])
+    expect(() => loadHooks('web', { patchFile: bad })).toThrow(/绝对路径/)
   })
 })
 
@@ -331,6 +340,34 @@ describe('runDryRun', () => {
     expect(text).toContain('模拟字段：subagent=true, parentSessionId=parent-1, delegationDepth=1, agentPreset=standard, source=agent')
     expect(text).toContain('✅ [1]')
   })
+
+  it('evaluates hook-level projects against the simulated cwd (--field cwd / --cwd)', async () => {
+    const scope = join(tmp, 'work', 'repo')
+    const file = writePatch([{ on: 'user/message', projects: [scope], run: 'echo scoped' }])
+
+    const insideLines: string[] = []
+    const inside = await runDryRun({
+      profile: 'web',
+      event: 'user/message',
+      fields: { cwd: join(scope, 'src') },
+      paths: { patchFile: file },
+      print: (l) => insideLines.push(l),
+    })
+    expect(inside).toEqual({ matched: 1, total: 1 })
+    expect(insideLines.join('\n')).toContain('projects:')
+    expect(insideLines.join('\n')).toContain('✅ [1]')
+
+    const outsideLines: string[] = []
+    const outside = await runDryRun({
+      profile: 'web',
+      event: 'user/message',
+      fields: { cwd: `${scope}-other` },
+      paths: { patchFile: file },
+      print: (l) => outsideLines.push(l),
+    })
+    expect(outside.matched).toBe(0)
+    expect(outsideLines.join('\n')).toContain('项目范围不匹配（projects）')
+  })
 })
 
 describe('applyMockFields', () => {
@@ -416,7 +453,7 @@ describe('mockContext field presence', () => {
       expect(MOCK_NUMERIC_FIELDS).toContain(field)
       expect(MOCK_OVERRIDE_FIELDS).toContain(field)
     }
-    for (const field of ['parentSessionId', 'agentPreset', 'source']) {
+    for (const field of ['parentSessionId', 'agentPreset', 'source', 'cwd']) {
       expect(MOCK_STRING_FIELDS).toContain(field)
       expect(MOCK_OVERRIDE_FIELDS).toContain(field)
     }

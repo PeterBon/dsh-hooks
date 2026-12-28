@@ -172,6 +172,19 @@ describe('Config schema', () => {
     expect(result.hooks?.[0]?.cwd).toBe('D:\\work\\demo')
   })
 
+  it('accepts hook-level projects globs and leaves an omitted field undefined', () => {
+    const scoped = Config({ hooks: [{ on: 'turn/end', run: 'x', projects: ['~/work/repo', '/srv/app/**'] }] })
+    expect(scoped.hooks?.[0]?.projects).toEqual(['~/work/repo', '/srv/app/**'])
+    const unscoped = Config({ hooks: [{ on: 'turn/end', run: 'x' }] })
+    expect(unscoped.hooks?.[0]?.projects).toBeUndefined()
+  })
+
+  it('defaults projectHooks to an empty trust list and accepts explicit patterns', () => {
+    expect(Config({}).projectHooks).toEqual([])
+    const trusted = Config({ projectHooks: ['~/work/**'] })
+    expect(trusted.projectHooks).toEqual(['~/work/**'])
+  })
+
   it('compiles numeric comparison match objects and string syntax', () => {
     const result = Config({
       hooks: [{ on: 'tool/result', match: { toolDurationMs: { gt: 10000 } }, run: 'x' }],

@@ -104,6 +104,10 @@ function hookToYaml(hook: HookWireSpec): string {
   const q = (s: string) => `'${s.replace(/'/g, "''")}'`
   const lines: string[] = [`- on: ${q(hook.on)}`]
   if (hook.when !== undefined && hook.when !== '') lines.push(`  when: ${q(hook.when)}`)
+  if (hook.projects !== undefined && hook.projects.length > 0) {
+    lines.push('  projects:')
+    for (const pattern of hook.projects) lines.push(`    - ${q(pattern)}`)
+  }
   if (hook.match !== undefined && Object.keys(hook.match).length > 0) {
     lines.push('  match:')
     for (const [field, pattern] of Object.entries(hook.match)) lines.push(`    ${field}: ${q(pattern)}`)
@@ -159,6 +163,7 @@ function toWire(draft: HookWireSpec): HookWireSpec {
     on: draft.on,
     when: draft.when === '' ? undefined : draft.when,
     match: draft.match !== undefined && Object.keys(draft.match).length > 0 ? draft.match : undefined,
+    projects: draft.projects !== undefined && draft.projects.length > 0 ? draft.projects : undefined,
     run: draft.notify === undefined || draft.notify === null ? draft.run?.trim() || undefined : undefined,
     notify: draft.notify ?? null,
     timeoutMs: draft.timeoutMs,
@@ -193,6 +198,7 @@ function descriptorToDraft(hook: HookDescriptor): HookWireSpec {
     on: hook.on,
     when: hook.when,
     match: hook.match !== undefined ? { ...hook.match } : undefined,
+    projects: hook.projects !== undefined ? [...hook.projects] : undefined,
     run: hook.run,
     notify:
       hook.notify === undefined
@@ -218,6 +224,7 @@ function advancedSummary(hook: HookWireSpec, t: DshHooksTranslate): string {
     parts.push(t('advanced.interval', { ms: hook.retryDelayMs }))
   }
   if (hook.cwd !== undefined && hook.cwd !== '') parts.push(`cwd ${hook.cwd}`)
+  if (hook.projects !== undefined && hook.projects.length > 0) parts.push(`projects ${hook.projects.join(', ')}`)
   if (hook.maxConcurrent !== undefined) parts.push(t('advanced.maxConcurrent', { count: hook.maxConcurrent }))
   if (hook.debounceMs !== undefined && hook.debounceMs > 0) parts.push(t('advanced.debounce', { ms: hook.debounceMs }))
   return parts.length === 0 ? t('advanced.default') : t('advanced.wrapped', { parts: parts.join(' · ') })
@@ -1059,6 +1066,23 @@ export function HooksSettingsCard({ t }: { t: DshHooksTranslate }): ReactNode {
                       />
                     </label>
                   </div>
+                  <div className="dh-test-row">
+                    <label className="dh-field">
+                      <span className="dh-field-label">projects</span>
+                      <input
+                        className="dh-input"
+                        defaultValue={(hook.projects ?? []).join(', ')}
+                        onChange={(e) => {
+                          const projects = e.target.value
+                            .split(',')
+                            .map((part) => part.trim())
+                            .filter((part) => part !== '')
+                          patchDraft(index, { projects: projects.length > 0 ? projects : undefined })
+                        }}
+                        placeholder="~/work/*, /path/to/repo"
+                      />
+                    </label>
+                  </div>
                 </details>
               </div>
             ))}
@@ -1135,6 +1159,9 @@ export function HooksSettingsCard({ t }: { t: DshHooksTranslate }): ReactNode {
                   <span className="dh-feishu-hint">
                     timeout {hook.timeoutMs ?? 10000}ms · retries {hook.retries ?? 0}
                     {hook.cwd !== undefined && hook.cwd !== '' ? ` · cwd: ${hook.cwd}` : ''}
+                    {hook.projects !== undefined && hook.projects.length > 0
+                      ? ` · projects: ${hook.projects.join(', ')}`
+                      : ''}
                     {hook.maxConcurrent !== undefined ? t('hooks.metaConcurrency', { count: hook.maxConcurrent }) : ''}
                     {hook.debounceMs !== undefined && hook.debounceMs > 0 ? t('hooks.metaDebounce', { ms: hook.debounceMs }) : ''}
                   </span>

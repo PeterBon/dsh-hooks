@@ -94,6 +94,13 @@ export interface HookSpec {
    */
   match?: Record<string, RegExp | NumericMatch>
   /**
+   * Optional project scope: the hook only runs when the session working
+   * directory matches one of these absolute path globs (`~/...` allowed). A
+   * plain directory path also matches its descendants. Omit to apply to every
+   * project; an invalid or empty list fails config validation loudly.
+   */
+  projects?: string[]
+  /**
    * Command to spawn through the platform shell. Exactly one of `run` and
    * `notify` must be declared.
    */
@@ -156,6 +163,13 @@ export interface Config {
   hooks?: HookSpec[]
   history?: HistoryConfig | null
   /**
+   * Explicit trust list of project-root path globs. Only sessions whose cwd
+   * matches one of these patterns load `<cwd>/.dsh/hooks.yml`. Empty (default)
+   * means no project config file is loaded: opening an untrusted repository
+   * must never execute commands.
+   */
+  projectHooks?: string[]
+  /**
    * Model-facing system-prompt guidance (web profile only: installed when the
    * shared `systemPrompt` service exists). `undefined` / `true` / `'zh'` uses
    * the built-in Chinese text; `'en'` the built-in English text; `false` (or a
@@ -201,6 +215,9 @@ export const Config: {
         ]),
       ).description(
         '可选通用过滤：字段 → 正则或数值比较，全部匹配才触发。正则匹配字段的字符串表示；数值比较支持对象语法 { gt: 10000 } 或字符串语法 \'>10000\'（gt/gte/lt/lte/eq），只对数字字段生效，非数字字段永不匹配。字段为上下文键（tool/sessionName/sessionId/error/source/cwd/content/reason/turn/durationMs/runningSubagents/…），上下文中不存在的字段视为不匹配',
+      ),
+      projects: Schema.array(Schema.string()).default(undefined as unknown as string[]).description(
+        '可选项目作用域：绝对路径 glob 列表（支持 ~/...；纯目录路径同时匹配其子目录）。仅当会话工作目录 cwd 命中任一模式时触发；不写 = 适用于所有项目，空数组或非法模式会在加载时明确报错',
       ),
       run: Schema.string().description('触发时通过系统 shell 执行的命令（与 notify 二选一）'),
       notify: Schema.union([
@@ -251,6 +268,11 @@ export const Config: {
   ])
     .default(null)
     .description('hook 执行历史：内存环形缓冲 + 可选 JSONL 持久化日志（供 UI/调试使用，严格 best-effort）'),
+  projectHooks: Schema.array(Schema.string())
+    .default([])
+    .description(
+      '显式信任的项目根目录 glob 列表：仅当会话 cwd 命中时加载 <cwd>/.dsh/hooks.yml（项目级 hooks，合并到 profile hooks 之后）；默认空 = 不加载任何项目文件，避免打开不受信任仓库就执行命令',
+    ),
   guidance: Schema.union([Schema.boolean(), Schema.string()])
     .default(true)
     .description(

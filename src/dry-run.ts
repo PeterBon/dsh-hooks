@@ -10,6 +10,7 @@ import { matchFilters } from './events.js'
 import type { HookContext } from './context.js'
 import { DEFAULT_HISTORY_PATH, type HookRunRecord } from './history.js'
 import { profilePatchFile } from './profile-path.js'
+import { compileHookProjectMatchers } from './project-scope.js'
 import { localDayKey } from './usage.js'
 import { createHookRunner } from './runner.js'
 import { fireNotify } from './notify.js'
@@ -88,7 +89,11 @@ export function loadHooks(profile: string, paths: { patchFile?: string } = {}): 
   const block = readConfigBlock(file)
   const rawHooks = (block.config as { hooks?: unknown } | undefined)?.hooks
   const config = Config({ hooks: (Array.isArray(rawHooks) ? rawHooks : []) as HookSpec[] })
-  return { hooks: config.hooks ?? [], source: file }
+  const hooks = config.hooks ?? []
+  // Validate hook-level `projects` globs at load time (bad patterns must not
+  // silently disable a hook).
+  compileHookProjectMatchers(hooks)
+  return { hooks, source: file }
 }
 
 /**
@@ -139,7 +144,7 @@ export type MockNumericField = (typeof MOCK_NUMERIC_FIELDS)[number]
  * Documented string context fields a simulated event may override (e.g. to
  * exercise `match: { parentSessionId: '^…' }` or a non-default `source`).
  */
-export const MOCK_STRING_FIELDS = ['parentSessionId', 'agentPreset', 'source'] as const
+export const MOCK_STRING_FIELDS = ['parentSessionId', 'agentPreset', 'source', 'cwd'] as const
 
 export type MockStringField = (typeof MOCK_STRING_FIELDS)[number]
 
@@ -305,6 +310,7 @@ export function describeHook(hook: HookSpec): string {
   const options = [
     hook.enabled === false ? ' enabled:false' : '',
     hook.cwd !== undefined ? ` cwd:${hook.cwd}` : '',
+    hook.projects !== undefined && hook.projects.length > 0 ? ` projects:${hook.projects.join(',')}` : '',
     hook.maxConcurrent !== undefined && hook.maxConcurrent > 0 ? ` maxConcurrent:${hook.maxConcurrent}` : '',
     hook.debounceMs !== undefined && hook.debounceMs > 0 ? ` debounceMs:${hook.debounceMs}` : '',
   ].join('')
@@ -320,6 +326,7 @@ export function evaluateHooks(
   ctx: HookContext,
   reasonKind?: TurnEndReasonKind,
 ): DryRunLine[] {
+  const projectMatchers = compileHookProjectMatchers(hooks)
   return hooks.map((hook, index) => {
     const summary = describeHook(hook)
     if (hook.enabled === false) {
@@ -330,6 +337,9 @@ export function evaluateHooks(
     }
     if (event === 'turn/end' && hook.when !== undefined && hook.when !== reasonKind) {
       return { index: index + 1, matched: false, why: `when 不匹配（期望 ${hook.when}，实际 ${reasonKind ?? '无'}）`, summary }
+    }
+    if (!(projectMatchers[index] ?? (() => true))(ctx.cwd)) {
+      return { index: index + 1, matched: false, why: '项目范围不匹配（projects）', summary }
     }
     if (!matchFilters(hook.match, ctx)) {
       return { index: index + 1, matched: false, why: 'match 过滤未通过', summary }
@@ -344,7 +354,7 @@ export interface DryRunOptions {
   reason?: TurnEndReasonKind
   tool?: string
   sessionName?: string
-  /** Explicit numeric context overrides (see {@link MOCK_NUMERIC_FIELDS}). */
+  /** Explicit context overrides (numeric/string/boolean; see MOCK_OVERRIDE_FIELDS). */
   fields?: Record<string, unknown>
   /** Actually run the matching hooks (real side effects!). */
   execute?: boolean

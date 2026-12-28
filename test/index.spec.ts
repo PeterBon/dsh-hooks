@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   apply,
@@ -1169,5 +1172,117 @@ describe('notify retry wiring (#95)', () => {
       warn.mockRestore()
       vi.unstubAllGlobals()
     }
+  })
+})
+
+describe('project-scoped hooks (#162)', () => {
+  const userMessageEvent = { type: 'user/message', data: { content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } } }
+  let tmpRoot: string
+
+  beforeEach(() => {
+    tmpRoot = mkdtempSync(join(tmpdir(), 'dsh-hooks-project-dispatch-'))
+    fakeChildRef = fakeChild()
+  })
+
+  afterEach(() => {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  })
+
+  function writeProjectHooks(dir: string, content: string): void {
+    mkdirSync(join(dir, '.dsh'), { recursive: true })
+    writeFileSync(join(dir, '.dsh', 'hooks.yml'), content, 'utf8')
+  }
+
+  function wire(config: Parameters<typeof apply>[1]) {
+    const { ctx, listeners } = fakeCtx({})
+    apply(ctx, config)
+    return {
+      ctx,
+      emit: (cwd: string, event: unknown = userMessageEvent) =>
+        listeners.get('session/event')?.[0]?.({ id: 'session-main', header: { cwd }, events: [] }, event),
+    }
+  }
+
+  it('applies a profile hook projects scope to the session cwd (plain dir covers descendants)', () => {
+    spawnMock.mockReturnValue(fakeChildRef as never)
+    const other = `${tmpRoot}-other`
+    const { emit } = wire({
+      hooks: [{ on: 'user/message', projects: [tmpRoot], run: 'node scoped-hook' }],
+      history: { enabled: false },
+    })
+
+    emit(tmpRoot)
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+
+    emit(other)
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+
+    emit(join(tmpRoot, 'packages', 'app'))
+    expect(spawnMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects malformed projects globs when the plugin applies', () => {
+    expect(() =>
+      apply(fakeCtx().ctx, {
+        hooks: [{ on: 'user/message', projects: ['relative/*'], run: 'node x' }],
+        history: { enabled: false },
+      }),
+    ).toThrow(/绝对路径/)
+    expect(() =>
+      apply(fakeCtx().ctx, {
+        hooks: [],
+        projectHooks: ['relative/*'],
+        history: { enabled: false },
+      }),
+    ).toThrow(/绝对路径/)
+  })
+
+  it('merges trusted project hooks after profile hooks and ignores untrusted projects', () => {
+    spawnMock.mockReturnValue(fakeChildRef as never)
+    const trusted = join(tmpRoot, 'trusted')
+    const untrusted = join(tmpRoot, 'untrusted')
+    mkdirSync(trusted)
+    mkdirSync(untrusted)
+    writeProjectHooks(trusted, '- on: user/message\n  run: node project-hook\n')
+    writeProjectHooks(untrusted, '- on: user/message\n  run: node untrusted-hook\n')
+    const { emit } = wire({
+      hooks: [{ on: 'user/message', run: 'node profile-hook' }],
+      projectHooks: [trusted],
+      history: { enabled: false },
+    })
+
+    emit(trusted)
+    expect(spawnMock).toHaveBeenCalledTimes(2)
+    expect(String(spawnMock.mock.calls[0][0])).toContain('profile-hook')
+    expect(String(spawnMock.mock.calls[1][0])).toContain('project-hook')
+
+    emit(untrusted)
+    expect(spawnMock).toHaveBeenCalledTimes(3)
+    expect(String(spawnMock.mock.calls[2][0])).toContain('profile-hook')
+    expect(spawnMock.mock.calls.every((call) => !String(call[0]).includes('untrusted-hook'))).toBe(true)
+  })
+
+  it('keeps profile hooks running when a trusted project file is invalid, warning once', () => {
+    spawnMock.mockReturnValue(fakeChildRef as never)
+    const broken = join(tmpRoot, 'broken')
+    mkdirSync(broken)
+    writeProjectHooks(broken, '- on: not/an/event\n  run: node bad-hook\n')
+    const { ctx, emit } = wire({
+      hooks: [{ on: 'user/message', run: 'node profile-hook' }],
+      projectHooks: [broken],
+      history: { enabled: false },
+    })
+    const warn = vi.fn()
+    ;(ctx as unknown as { logger?: { warn: ReturnType<typeof vi.fn>; info: ReturnType<typeof vi.fn> } }).logger = {
+      warn,
+      info: vi.fn(),
+    }
+
+    emit(broken)
+    emit(broken)
+    expect(spawnMock).toHaveBeenCalledTimes(2)
+    expect(spawnMock.mock.calls.every((call) => String(call[0]).includes('profile-hook'))).toBe(true)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0][0])).toContain('忽略无效的项目 hooks 文件')
   })
 })

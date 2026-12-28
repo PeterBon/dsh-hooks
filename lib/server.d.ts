@@ -93,6 +93,7 @@ export declare function describeHooks(hooks: readonly HookSpec[]): {
     match: {
         [k: string]: string;
     } | undefined;
+    projects: string[] | undefined;
     run: string | undefined;
     notify: {
         channel: "desktop" | "feishu" | "webhook";

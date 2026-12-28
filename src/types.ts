@@ -8,6 +8,8 @@
 
 export interface AgentLike {
   id: unknown
+  /** The live Session (its header cwd scopes project-aware hooks). */
+  session?: { header?: { cwd?: unknown } }
 }
 
 declare module '@deepseek-ai/cordis' {

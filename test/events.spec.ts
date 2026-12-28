@@ -374,6 +374,14 @@ describe('agent lifecycle contexts', () => {
     expect(agentStatusContext({ id: 's1' }, { kind: 'idle' }).status).toBe('idle')
     expect(agentStatusContext({ id: 's1' }, 'running').status).toBe('running')
   })
+
+  it('carries the live session cwd for project-scoped hooks when available', () => {
+    const agent = { id: 's1', session: { header: { cwd: '/work/repo' } } }
+    expect(agentCreatedContext(agent).cwd).toBe('/work/repo')
+    expect(agentErrorContext(agent, 1, new Error('boom')).cwd).toBe('/work/repo')
+    expect(agentStatusContext(agent, 'running').cwd).toBe('/work/repo')
+    expect(agentStatusContext({ id: 's2' }, 'running').cwd).toBeUndefined()
+  })
 })
 
 describe('text helpers', () => {

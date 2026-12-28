@@ -137,6 +137,7 @@ function cliDryRunArgs(args) {
     if (flag === '--reason') opts.reason = args[++i]
     else if (flag === '--tool') opts.tool = args[++i]
     else if (flag === '--session-name') opts.sessionName = args[++i]
+    else if (flag === '--cwd') opts.fields.cwd = args[++i]
     else if (flag === '--profile') opts.profile = args[++i]
     else if (flag === '--execute') opts.execute = true
     else if (fieldFlags[flag] !== undefined) opts.fields[fieldFlags[flag]] = cliNumber(args[++i])
@@ -274,7 +275,7 @@ function runCli() {
     console.error(`用法:
   dsh-hooks feishu-setup [--profile <name>]   扫码创建飞书通知机器人并自动配置
   dsh-hooks feishu-test                       验证配置并发送测试卡片
-  dsh-hooks dry-run <event> [--reason <kind>] [--tool <name>] [--profile <name>] [--execute]
+  dsh-hooks dry-run <event> [--reason <kind>] [--tool <name>] [--cwd <dir>] [--profile <name>] [--execute]
                                                [--running-subagents N] [--duration-ms N] [--tool-duration-ms N]
                                                [--usage-input N] [--usage-output N] [--field <名>=<值>]
                                               模拟事件，列出会触发/被过滤的 hook（--execute 实际执行）
