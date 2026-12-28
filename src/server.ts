@@ -13,7 +13,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import type { HookSpec } from './config.js'
 import type { HistorySink, HookRunRecord } from './history.js'
-import { applyMockFields, describeHook, evaluateHooks, MOCK_NUMERIC_FIELDS, mockContext, patchFilePath } from './dry-run.js'
+import { applyMockFields, describeHook, evaluateHooks, MOCK_OVERRIDE_FIELDS, mockContext, patchFilePath } from './dry-run.js'
 import { isProfileNameValid, listProfiles as listProfileNames } from './profile-path.js'
 import { createHookRunner, type HookRunner } from './runner.js'
 import { fireNotify, summarizeContext } from './notify.js'
@@ -362,17 +362,18 @@ export function createHookHandler(options: HookRoutesOptions) {  const { hooks, 
           res,
           FAIL(
             'bad-request',
-            `无法模拟的字段：${simulated.ignored.join(', ')}（可用：${MOCK_NUMERIC_FIELDS.join(' / ')}）`,
+          `无法模拟的字段：${simulated.ignored.join(', ')}（可用：${MOCK_OVERRIDE_FIELDS.join(' / ')}）`,
           ),
           400,
         )
         return
       }
       const ctx = simulated.ctx
-      // Echo every numeric field the simulated context actually carries (mock
-      // defaults + explicit overrides) so the panel can show what was matched.
+      // Echo every simulatable field the simulated context actually carries
+      // (mock defaults + explicit overrides) so the panel can show what was
+      // matched — numeric, string, and boolean context fields alike.
       const fields = Object.fromEntries(
-        MOCK_NUMERIC_FIELDS.filter((key) => (ctx as unknown as Record<string, unknown>)[key] !== undefined).map((key) => [
+        MOCK_OVERRIDE_FIELDS.filter((key) => (ctx as unknown as Record<string, unknown>)[key] !== undefined).map((key) => [
           key,
           (ctx as unknown as Record<string, unknown>)[key],
         ]),

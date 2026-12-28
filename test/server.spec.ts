@@ -180,9 +180,70 @@ describe('createHookHandler', () => {
     expect(value.lines.map((l) => l.matched)).toEqual([false, true])
   })
 
+  it('simulates documented optional context fields on POST /dsh-hooks/test', async () => {
+    const scoped = [
+      { on: 'session/created', match: { subagent: /^false$/, delegationDepth: /^0$/ }, run: 'echo root' },
+      {
+        on: 'user/message',
+        match: { subagent: /^true$/, parentSessionId: /^parent-1$/, agentPreset: /^custom$/, source: /^agent$/ },
+        run: 'echo child',
+      },
+    ] as HookSpec[]
+    const handler = createHookHandler({ hooks: scoped, history: createHistorySink({ enabled: false }) })
+
+    // No overrides: a session-backed mock carries the same lineage defaults as
+    // a real top-level session, so documented filters are reachable.
+    const rootRes = fakeRes()
+    await handler(bodyReq('/dsh-hooks/test', { event: 'session/created' }), rootRes)
+    const root = readJson(rootRes)
+    expect(root.statusCode).toBe(200)
+    const rootValue = (root.body as {
+      value: { matched: number; fields: Record<string, unknown>; lines: { matched: boolean }[] }
+    }).value
+    expect(rootValue.fields.subagent).toBe(false)
+    expect(rootValue.fields.delegationDepth).toBe(0)
+    expect(typeof rootValue.fields.sessionCreatedAt).toBe('number')
+    expect(rootValue.lines.map((l) => l.matched)).toEqual([true, false])
+
+    // Explicit overrides simulate a subagent child with its lineage metadata.
+    const childRes = fakeRes()
+    await handler(
+      bodyReq('/dsh-hooks/test', {
+        event: 'user/message',
+        fields: {
+          subagent: true,
+          parentSessionId: 'parent-1',
+          agentPreset: 'custom',
+          source: 'agent',
+          delegationDepth: 1,
+        },
+      }),
+      childRes,
+    )
+    const child = readJson(childRes)
+    expect(child.statusCode).toBe(200)
+    const childValue = (child.body as {
+      value: { matched: number; fields: Record<string, unknown>; lines: { matched: boolean }[] }
+    }).value
+    expect(childValue.fields).toMatchObject({
+      subagent: true,
+      parentSessionId: 'parent-1',
+      agentPreset: 'custom',
+      source: 'agent',
+      delegationDepth: 1,
+    })
+    expect(childValue.lines.map((l) => l.matched)).toEqual([false, true])
+  })
+
   it('rejects fields that cannot be simulated', async () => {
     const handler = createHookHandler({ hooks: [], history: createHistorySink({ enabled: false }) })
-    for (const fields of [{ nope: 1 }, { runningSubagents: 'zero' }, [1, 2]]) {
+    for (const fields of [
+      { nope: 1 },
+      { runningSubagents: 'zero' },
+      { subagent: 'yes' },
+      { parentSessionId: 123 },
+      [1, 2],
+    ]) {
       const res = fakeRes()
       await handler(bodyReq('/dsh-hooks/test', { event: 'turn/end', fields }), res)
       const { statusCode, body } = readJson(res)

@@ -111,11 +111,14 @@ export function loadHistoryPath(profile: string, paths: { patchFile?: string } =
 /**
  * Numeric context fields a simulated event may override — the ones a `match`
  * comparison can meaningfully target. Strings keep their dedicated CLI flag /
- * tester input (`--tool`, `--session-name`, …) and the mock defaults.
+ * tester input (`--tool`, `--session-name`, …) and the mock defaults; the
+ * documented string/boolean context fields are listed separately below.
  */
 export const MOCK_NUMERIC_FIELDS = [
   'turn',
   'step',
+  'delegationDepth',
+  'sessionCreatedAt',
   'durationMs',
   'toolDurationMs',
   'runningSubagents',
@@ -132,34 +135,97 @@ export const MOCK_NUMERIC_FIELDS = [
 
 export type MockNumericField = (typeof MOCK_NUMERIC_FIELDS)[number]
 
+/**
+ * Documented string context fields a simulated event may override (e.g. to
+ * exercise `match: { parentSessionId: '^…' }` or a non-default `source`).
+ */
+export const MOCK_STRING_FIELDS = ['parentSessionId', 'agentPreset', 'source'] as const
+
+export type MockStringField = (typeof MOCK_STRING_FIELDS)[number]
+
+/**
+ * Documented boolean context fields a simulated event may override. The CLI
+ * passes `--field subagent=true|false` as text, so those literals are coerced.
+ */
+export const MOCK_BOOLEAN_FIELDS = ['subagent'] as const
+
+export type MockBooleanField = (typeof MOCK_BOOLEAN_FIELDS)[number]
+
+/** Every context field `applyMockFields` accepts (numeric, string, boolean). */
+export const MOCK_OVERRIDE_FIELDS = [...MOCK_NUMERIC_FIELDS, ...MOCK_STRING_FIELDS, ...MOCK_BOOLEAN_FIELDS] as const
+
+export type MockOverrideField = (typeof MOCK_OVERRIDE_FIELDS)[number]
+
 export interface MockFieldsResult {
   ctx: HookContext
-  /** Keys that were dropped: unknown field names or non-finite numbers. */
+  /** Keys that were dropped: unknown field names or a value of the wrong type. */
   ignored: string[]
 }
 
 /**
- * Apply explicit numeric overrides to a simulated context. Values must be
- * finite numbers; anything else (unknown field, string, NaN) is reported in
- * `ignored` instead of being silently coerced — a tester must never "pass"
- * because a filter was fed the wrong type.
+ * Apply explicit overrides to a simulated context. Numeric fields accept only
+ * finite numbers, string fields only strings, and boolean fields booleans (or
+ * the `'true'`/`'false'` text the CLI passes through `--field`). Anything else
+ * (unknown field or the wrong type) is reported in `ignored` instead of being
+ * silently coerced for a numeric field — a tester must never "pass" because a
+ * filter was fed the wrong type.
  */
 export function applyMockFields(ctx: HookContext, fields: Record<string, unknown> | undefined): MockFieldsResult {
   if (fields === undefined) return { ctx, ignored: [] }
   const next: HookContext = { ...ctx }
+  const target = next as unknown as Record<string, unknown>
   const ignored: string[] = []
   for (const [key, value] of Object.entries(fields)) {
-    if (!(MOCK_NUMERIC_FIELDS as readonly string[]).includes(key) || typeof value !== 'number' || !Number.isFinite(value)) {
+    if ((MOCK_NUMERIC_FIELDS as readonly string[]).includes(key)) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        ignored.push(key)
+        continue
+      }
+      target[key] = value
+    } else if ((MOCK_STRING_FIELDS as readonly string[]).includes(key)) {
+      if (typeof value !== 'string') {
+        ignored.push(key)
+        continue
+      }
+      target[key] = value
+    } else if ((MOCK_BOOLEAN_FIELDS as readonly string[]).includes(key)) {
+      const boolean = typeof value === 'boolean' ? value : value === 'true' ? true : value === 'false' ? false : undefined
+      if (boolean === undefined) {
+        ignored.push(key)
+        continue
+      }
+      target[key] = boolean
+    } else {
       ignored.push(key)
-      continue
     }
-    ;(next as unknown as Record<string, number>)[key] = value
   }
   return { ctx: next, ignored }
 }
 
+/**
+ * Events whose real context spreads `sessionMeta()` (session header
+ * subagent/delegationDepth/createdAt). Synthetic alerts and agent lifecycle
+ * events do not carry those header fields, so the mock must not invent them
+ * there (a match on them fails closed at runtime too).
+ */
+const SESSION_META_EVENTS: ReadonlySet<string> = new Set([
+  'turn/start',
+  'turn/end',
+  'step/end',
+  'tool/call',
+  'tool/result',
+  'user/message',
+  'approval/asked',
+  'approval/decided',
+  'session/title',
+  'session/created',
+  'session/disposed',
+  'tree/settled',
+])
+
 /** A synthetic context for the simulated event, overridable per field. */
 export function mockContext(event: string, overrides: Partial<HookContext> = {}): HookContext {
+  const now = new Date()
   const ctx: HookContext = {
     event,
     sessionId: 'dry-run',
@@ -170,7 +236,26 @@ export function mockContext(event: string, overrides: Partial<HookContext> = {})
     tool: 'pwsh',
     callId: 'dry-run-call',
     content: 'dry-run 模拟内容',
-    timestamp: new Date().toISOString(),
+    timestamp: now.toISOString(),
+  }
+  if (SESSION_META_EVENTS.has(event)) {
+    // A real top-level session ALWAYS carries these header-derived fields:
+    // origin !== 'subagent' → subagent=false, absent depth → 0, createdAt.
+    // Without them, documented filters such as `match: { subagent: '^false$' }`
+    // could never pass here (the same false-negative as runningSubagents had).
+    ctx.subagent = false
+    ctx.delegationDepth = 0
+    ctx.sessionCreatedAt = now.getTime()
+  }
+  if (event === 'user/message') {
+    // A direct human prompt carries source.kind 'user'; other producers can be
+    // simulated with --field source=<kind>.
+    ctx.source = 'user'
+  }
+  if (event === 'session/title') {
+    // The deterministic fallback title is the default title source kind; an
+    // LLM/user title can be simulated with --field source=provider|user.
+    ctx.source = 'fallback'
   }
   if (event === 'turn/end') {
     // The real turn/end context ALWAYS carries the live subagent count (0 when
@@ -291,7 +376,7 @@ export async function runDryRun(options: DryRunOptions): Promise<{ matched: numb
     if (applied.length > 0) print(`模拟字段：${applied.map((key) => `${key}=${String(options.fields?.[key])}`).join(', ')}`)
   }
   if (simulated.ignored.length > 0) {
-    print(`⚠ 已忽略无法模拟的字段：${simulated.ignored.join(', ')}（可用：${MOCK_NUMERIC_FIELDS.join(' / ')}）`)
+    print(`⚠ 已忽略无法模拟的字段：${simulated.ignored.join(', ')}（可用：${MOCK_OVERRIDE_FIELDS.join(' / ')}）`)
   }
   const lines = evaluateHooks(hooks, options.event, ctx, reasonKind)
   for (const line of lines) {

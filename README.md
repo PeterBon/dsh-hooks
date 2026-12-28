@@ -336,16 +336,24 @@ dsh-hooks dry-run tool/call --tool ssh_exec --execute   # end-to-end: actually r
 
 `--execute` **waits for the matching hooks to exit before returning** and reports each one's real result (`↳ … —— exit-0 · 退出码 0 · 998ms`; non-zero exits, timeouts and spawn failures are reported the same way, with an over-long stderr tail truncated). The wait is bounded at 60 s, after which it reports how many hooks are still running — so the command doubles as a "was the notification actually delivered" regression check. Omit `--execute` when you only want to know which hooks would fire.
 
-**Simulating numeric fields**: give count/timing/token fields a value to exercise numeric `match` filters:
+**Simulating context fields**: documented numeric, string, and boolean context fields can all be given a value to exercise the corresponding `match` filters:
 
 ```sh
 dsh-hooks dry-run turn/end --running-subagents 3
 dsh-hooks dry-run turn/end --duration-ms 1250 --usage-input 120000 --usage-output 45000
 dsh-hooks dry-run tool/result --tool-duration-ms 15000
 dsh-hooks dry-run usage/daily --field usageCacheReadTokens=90000   # generic: --field <name>=<value>
+dsh-hooks dry-run user/message --field subagent=true --field parentSessionId=parent-1 \
+  --field agentPreset=standard --field source=agent
 ```
 
-Simulatable fields: `turn`, `step`, `durationMs`, `toolDurationMs`, `runningSubagents`, `totalSubagents`, `treeDurationMs`, `usageTurns`, `usageSessions`, `usageInputTokens`, `usageOutputTokens`, `usageCacheReadTokens`, `usageCacheWriteTokens`, `usageReasoningTokens`. Anything outside the list (or a non-finite number) is reported as "ignored" rather than dropped silently. The mock mirrors the runtime: `turn/end` always carries `runningSubagents` (0 by default), so the documented `match: { runningSubagents: '^0$' }` pattern is reachable in dry-run too; `usage/daily` carries "yesterday" plus non-zero token details.
+Simulatable fields:
+
+- numeric: `turn`, `step`, `delegationDepth`, `sessionCreatedAt`, `durationMs`, `toolDurationMs`, `runningSubagents`, `totalSubagents`, `treeDurationMs`, `usageTurns`, `usageSessions`, `usageInputTokens`, `usageOutputTokens`, `usageCacheReadTokens`, `usageCacheWriteTokens`, `usageReasoningTokens`
+- string: `parentSessionId`, `agentPreset`, `source`
+- boolean: `subagent` (`true` / `false`)
+
+Anything outside the list or of the wrong type is reported as "ignored" rather than dropped silently (numbers must be finite, strings must be strings, booleans accept booleans or the CLI literals `true`/`false`). The mock mirrors the runtime: `turn/end` always carries `runningSubagents` (0 by default), so `match: { runningSubagents: '^0$' }` is reachable in dry-run; session-backed events (`turn/*`, `step/end`, `tool/*`, `user/message`, `session/title`, `approval/*`, `session/created|disposed`, `tree/settled`) carry a top-level session's `subagent=false`, `delegationDepth=0`, and `sessionCreatedAt` (now), with `parentSessionId` / `agentPreset` absent by default and overridable via `--field` to simulate child lineage; `user/message` defaults `source=user` and `session/title` defaults `source=fallback`; `usage/daily` carries "yesterday" plus non-zero token details; `hook/failed`, `usage/daily`, and `agent/*` do not fabricate session-header fields (their real contexts have none).
 
 `dry-run` reads the profile's `cordis.patch.yml` (the `id: dsh-hooks` block) and validates the config (bad regexes fail here).
 
@@ -357,7 +365,7 @@ the view it was opened from rather than leaving settings):
 
 - **Status badges**: plugin version, the running profile, hook count, history count, plus live diagnostics (in-flight runs, failures — the failure badge is a button that opens the history filtered to failures)
 - **Profile selector**: the dropdown at the top of the card lists existing profiles only (the running one is labeled and sorted first); it decides which profile the editor, the Feishu flow, and saves target. Picking a different profile shows a "saves only change the target profile" warning
-- **Manual tester** (collapsed by default, state persisted in localStorage): pick an event (18 kinds) + reason/tool and fill the "simulated numeric fields" with context (`runningSubagents`, `durationMs`, usage in/out); "Simulate" shows the per-hook match report, "Execute" really triggers the matching hooks (with a confirmation); the report clears when the inputs change, and a failed request shows its error inline
+- **Manual tester** (collapsed by default, state persisted in localStorage): pick an event (18 kinds) + reason/tool and fill the "simulated numeric fields" with context (`runningSubagents`, `durationMs`, usage in/out); session-backed events already carry a top-level session's `subagent=false`, `delegationDepth=0`, `sessionCreatedAt` (and `user/message` / `session/title` a default `source`), so filters like `match: { subagent: '^false$' }` match without filling anything in, while child lineage can be overridden through the API `fields`; "Simulate" shows the per-hook match report, "Execute" really triggers the matching hooks (with a confirmation); the report clears when the inputs change, and a failed request shows its error inline
 - **Notify-channel tests** (collapsed by default): fire a test notification at the webhook (optional Slack summary) / desktop / feishu channel and show the payload preview; once Feishu is connected the feishu channel is preselected
 - **Feishu connect**: scan-to-connect inside the panel — the QR code renders inline (with expiry countdown and a cancel button); after the scan the app is created, credentials + hook config are written, and the connected summary offers a one-click test card, an inline truncation-length editor (50–5000 chars, default 300, with a content preview), a re-connect flow, and a disconnect (inline confirmation, optionally removing the Feishu hooks). Credentials live in `DSH_HOME` (shared by every profile) while hooks are per-profile, so **connected but no Feishu hook in the running profile** shows a warning with a one-click fix that **appends** the five default Feishu hooks (keeping existing hooks). A failed status refresh is not rendered as "not connected" — that would invite a re-scan that overwrites live credentials
 - **Hook list / editor**: a read-only list of the current hooks (event/when/match/run/notify + timeout/retry fields) with one-click "copy YAML" and "history" (jump to that hook's records); the "edit" mode turns it into a form editor whose changes are validated (regexes, run-notify exclusivity) and written back to `cordis.patch.yml` with an automatic backup. Less-used fields live in a per-hook "advanced options" disclosure. Each hook's action dropdown offers `run a command`, `notify webhook`, `notify desktop`, or `notify feishu` (using the credentials from the scan, no script needed)
@@ -373,7 +381,7 @@ In the web profile (when the shared webServer service exists) dsh-hooks register
 | --- | --- | --- |
 | `/dsh-hooks/status` | GET | plugin version, the **running profile**, the **existing profile list**, hook count, history count, the **current hook list**, and live runner stats |
 | `/dsh-hooks/history?n=50` | GET | the latest N execution records (JSON envelope) |
-| `/dsh-hooks/test` | POST | simulate an event: `{"event":"tool/call","tool":"ssh_exec","execute":false}` returns a per-hook match report; `fields` overrides numeric context (`{"event":"turn/end","fields":{"runningSubagents":2}}`, unknown fields → 400); `execute: true` actually runs the matching hooks |
+| `/dsh-hooks/test` | POST | simulate an event: `{"event":"tool/call","tool":"ssh_exec","execute":false}` returns a per-hook match report; `fields` overrides numeric / string / boolean context (`{"event":"turn/end","fields":{"runningSubagents":2}}`, `{"event":"user/message","fields":{"subagent":true,"parentSessionId":"parent-1","agentPreset":"standard","source":"agent"}}`, unknown fields or wrong types → 400); `execute: true` actually runs the matching hooks |
 | `/dsh-hooks/notify/test` | POST | fire a test notification at a channel: `{"channel":"webhook","url":…,"slack":true}`, `{"channel":"desktop"}` or `{"channel":"feishu"}` (using the scan credentials); returns the payload preview |
 | `/dsh-hooks/hooks/save` | POST | save the hook list: `{"profile":"web","hooks":[…]}` — validates (events, reasons, regexes, run-notify exclusivity), writes back to cordis.patch.yml with an automatic backup |
 | `/dsh-hooks/feishu/status` | GET | Feishu connection summary (app id / target masked, secret never leaves the server) + the scan-session snapshot + the truncation length + a content preview |

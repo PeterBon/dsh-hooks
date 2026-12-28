@@ -2,7 +2,20 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { describeHook, drainHooks, describeOutcome, evaluateHooks, applyMockFields, loadHooks, MOCK_NUMERIC_FIELDS, mockContext, runDryRun } from '../src/dry-run.js'
+import {
+  describeHook,
+  drainHooks,
+  describeOutcome,
+  evaluateHooks,
+  applyMockFields,
+  loadHooks,
+  MOCK_BOOLEAN_FIELDS,
+  MOCK_NUMERIC_FIELDS,
+  MOCK_OVERRIDE_FIELDS,
+  MOCK_STRING_FIELDS,
+  mockContext,
+  runDryRun,
+} from '../src/dry-run.js'
 import type { HookSpec } from '../src/config.js'
 
 let tmp: string
@@ -84,6 +97,33 @@ describe('mockContext', () => {
       turn: 1,
     })
   })
+
+  it('carries the session header lineage defaults on session-backed events', () => {
+    const ctx = mockContext('session/created')
+    expect(ctx.subagent).toBe(false)
+    expect(ctx.delegationDepth).toBe(0)
+    expect(typeof ctx.sessionCreatedAt).toBe('number')
+    expect(ctx.sessionCreatedAt).toBeLessThanOrEqual(Date.now())
+    // Optional header fields stay absent for a top-level session; they are
+    // explicitly overridable when simulating a child.
+    expect(ctx.parentSessionId).toBeUndefined()
+    expect(ctx.agentPreset).toBeUndefined()
+  })
+
+  it('does not invent session header fields on synthetic and agent events', () => {
+    for (const event of ['hook/failed', 'usage/daily', 'agent/created', 'agent/status']) {
+      const ctx = mockContext(event)
+      expect(ctx.subagent, event).toBeUndefined()
+      expect(ctx.delegationDepth, event).toBeUndefined()
+      expect(ctx.sessionCreatedAt, event).toBeUndefined()
+    }
+  })
+
+  it('seeds event-specific source defaults', () => {
+    expect(mockContext('user/message').source).toBe('user')
+    expect(mockContext('session/title').source).toBe('fallback')
+    expect(mockContext('turn/end').source).toBeUndefined()
+  })
 })
 
 describe('evaluateHooks', () => {
@@ -123,6 +163,15 @@ describe('evaluateHooks', () => {
     const numeric = [{ on: 'tool/result', match: { toolDurationMs: { gt: 10000 } }, run: 'x' }] as HookSpec[]
     expect(evaluateHooks(numeric, 'tool/result', mockContext('tool/result', { toolDurationMs: 15000 }))[0].matched).toBe(true)
     expect(evaluateHooks(numeric, 'tool/result', mockContext('tool/result', { toolDurationMs: 500 }))[0].matched).toBe(false)
+  })
+
+  it('matches documented session-lineage filters without extra overrides', () => {
+    const lineage = [
+      { on: 'session/created', match: { subagent: /^false$/, delegationDepth: /^0$/ }, run: 'x' },
+      { on: 'session/created', match: { parentSessionId: /^parent-1$/ }, run: 'y' },
+    ] as HookSpec[]
+    const lines = evaluateHooks(lineage, 'session/created', mockContext('session/created'))
+    expect(lines.map((l) => l.matched)).toEqual([true, false])
   })
 })
 
@@ -248,6 +297,40 @@ describe('runDryRun', () => {
     expect(text).toContain('已忽略无法模拟的字段：nope, durationMs')
     expect(text).toContain('模拟字段：turn=7')
   })
+
+  it('simulates documented string, boolean, and nested numeric context fields', async () => {
+    const file = writePatch([
+      {
+        on: 'user/message',
+        match: {
+          subagent: '^true$',
+          parentSessionId: '^parent-1$',
+          delegationDepth: '^1$',
+          agentPreset: '^standard$',
+          source: '^agent$',
+        },
+        run: 'echo child',
+      },
+    ])
+    const lines: string[] = []
+    const result = await runDryRun({
+      profile: 'web',
+      event: 'user/message',
+      fields: {
+        subagent: true,
+        parentSessionId: 'parent-1',
+        delegationDepth: 1,
+        agentPreset: 'standard',
+        source: 'agent',
+      },
+      paths: { patchFile: file },
+      print: (l) => lines.push(l),
+    })
+    expect(result.matched).toBe(1)
+    const text = lines.join('\n')
+    expect(text).toContain('模拟字段：subagent=true, parentSessionId=parent-1, delegationDepth=1, agentPreset=standard, source=agent')
+    expect(text).toContain('✅ [1]')
+  })
 })
 
 describe('applyMockFields', () => {
@@ -275,6 +358,44 @@ describe('applyMockFields', () => {
     applyMockFields(base, { turn: 9 })
     expect(base.turn).toBe(1)
   })
+
+  it('accepts documented string fields and boolean fields (including CLI text literals)', () => {
+    const { ctx, ignored } = applyMockFields(mockContext('user/message'), {
+      parentSessionId: 'parent-1',
+      agentPreset: 'custom',
+      source: 'agent',
+      subagent: 'true',
+      delegationDepth: 2,
+      sessionCreatedAt: 1750000000000,
+    })
+    expect(ignored).toEqual([])
+    expect(ctx).toMatchObject({
+      parentSessionId: 'parent-1',
+      agentPreset: 'custom',
+      source: 'agent',
+      subagent: true,
+      delegationDepth: 2,
+      sessionCreatedAt: 1750000000000,
+    })
+
+    expect(applyMockFields(mockContext('session/created'), { subagent: false }).ctx.subagent).toBe(false)
+    expect(applyMockFields(mockContext('session/created'), { subagent: 'false' }).ctx.subagent).toBe(false)
+  })
+
+  it('rejects wrong types for string/boolean fields instead of coercing them', () => {
+    const { ctx, ignored } = applyMockFields(mockContext('session/created'), {
+      parentSessionId: 42,
+      agentPreset: false,
+      source: 7,
+      subagent: 'yes',
+      delegationDepth: '1',
+      sessionCreatedAt: 'now',
+    })
+    expect(ignored).toEqual(['parentSessionId', 'agentPreset', 'source', 'subagent', 'delegationDepth', 'sessionCreatedAt'])
+    expect(ctx.parentSessionId).toBeUndefined()
+    expect(ctx.subagent).toBe(false)
+    expect(ctx.delegationDepth).toBe(0)
+  })
 })
 
 describe('mockContext field presence', () => {
@@ -284,8 +405,24 @@ describe('mockContext field presence', () => {
   })
 
   it('exposes a documented whitelist of simulatable fields', () => {
-    for (const field of ['runningSubagents', 'durationMs', 'usageInputTokens', 'usageOutputTokens']) {
+    for (const field of [
+      'runningSubagents',
+      'durationMs',
+      'usageInputTokens',
+      'usageOutputTokens',
+      'delegationDepth',
+      'sessionCreatedAt',
+    ]) {
       expect(MOCK_NUMERIC_FIELDS).toContain(field)
+      expect(MOCK_OVERRIDE_FIELDS).toContain(field)
+    }
+    for (const field of ['parentSessionId', 'agentPreset', 'source']) {
+      expect(MOCK_STRING_FIELDS).toContain(field)
+      expect(MOCK_OVERRIDE_FIELDS).toContain(field)
+    }
+    for (const field of ['subagent']) {
+      expect(MOCK_BOOLEAN_FIELDS).toContain(field)
+      expect(MOCK_OVERRIDE_FIELDS).toContain(field)
     }
   })
 })
