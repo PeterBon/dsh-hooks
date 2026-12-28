@@ -72,6 +72,13 @@ Add a config block to your profile's `cordis.patch.yml`:
         enabled: false               # optional: disable without deleting
         cwd: 'session'               # optional: run in the session working directory
         run: 'node examples/log-turn.mjs'
+      - on: 'SessionStart'
+        match:
+          source: '^(startup|resume)$'
+          subagent: '^false$'
+        inject: true                 # SessionStart + run only: deliver stdout as model context
+        timeoutMs: 5000              # optional: keep it short
+        run: 'node examples/session-context.mjs'
 ```
 
 ### System-prompt guidance (`guidance`)
@@ -103,6 +110,7 @@ Every hook field:
 | `match` | field → regex or numeric comparison, all must match; fields are context keys (`tool` / `sessionName` / `sessionId` / `error` / `source` / `cwd` / `content` / `reason` / `turn` / `durationMs` / `toolDurationMs`, …), a field absent from the context never matches. Regexes test the string form; comparisons (`{ gt: 10000 }` or `'>10000'`, ops `gt` / `gte` / `lt` / `lte` / `eq`, combinable) apply only to numeric fields and never match non-numeric ones | no filter |
 | `run` | command spawned through the platform shell (exactly one of `run` / `notify`) | one of the two required |
 | `notify` | built-in notification (exactly one of `run` / `notify`): `channel: webhook` (HTTP JSON; omit `url` to use `DSH_HOOKS_WEBHOOK_URL`, `slack: true` for a one-line summary), `channel: desktop` (platform balloon/toast), or `channel: feishu` (post the card straight from the plugin using the scan-flow credentials — **no external script**; see the Feishu section) | one of the two required |
+| `inject` | explicit opt-in valid only on `SessionStart` + `run`: `true` awaits the command inside the serial `agent/created` listener and delivers its stdout merged into one pending model-context message; not allowed with `notify` or `debounceMs > 0`. See "SessionStart and context injection" | `false` |
 | `input` | `env` passes only the `DSH_HOOK_*` variables; `stdin` additionally writes the full context JSON to the command's stdin | `env` |
 | `timeoutMs` | per-run timeout (ms); the process tree is terminated on expiry. On the notify webhook channel it bounds **one request** (default 10000); the desktop channel is a local balloon whose script intentionally lives ~9 s, so it does not apply there | 10000 |
 | `retries` | retry count for non-zero exit codes (spawn failures and timeouts never retry) | 0 |
@@ -129,17 +137,20 @@ Every hook field:
 | `session/created` | A session is published | session id, cwd |
 | `session/disposed` | A session leaves the registry | session id, cwd |
 | `agent/created` | An agent is published | session id |
+| `SessionStart` | Agent creation / resume (driven by the same host `agent/created` event; DSH 0.4.0-rc.1 actually emits `startup` / `resume`, while `clear` / `compact` are reserved and have no emitter yet) | `source`, session title, cwd, session lineage (`subagent` / `parentSessionId` / `delegationDepth` / `sessionCreatedAt` / `agentPreset`); with `inject: true`, stdout is delivered as model context |
 | `agent/disposed` | An agent leaves the registry | session id |
 | `agent/error` | The agent loop reports an error | error text |
 | `agent/status` | Agent status transition | status |
 | `hook/failed` | A hook fails consecutively past `failedAlertThreshold` (default 3; synthetic, emitted from the outcome stream) | failing hook summary, consecutive failure count |
 | `usage/daily` | The first event after the local calendar day rolls over (synthetic, no timers): reports the token usage of the day that just ended | covered day, turns that day, contributing sessions, day's token totals |
 
+There are 19 event kinds in total. One host `agent/created` event drives the original `agent/created` hooks first and then the `SessionStart` hooks; existing `agent/created` configs are unchanged.
+
 The `when` filter for `turn/end` matches the `reason.kind` value (`completed`, `error`, `aborted`, `blocked`, `max-tokens`, `interrupted`, `forked`). `forked` is produced only by fork-seed construction — the agent loop never emits it — so `when: forked` matches only while a fork seed is replayed. Hooks for other events run unconditionally.
 
 ## Command execution
 
-- Each matching hook spawns `run` through the platform shell, **fire-and-forget**: failures only `console.warn`, never retried by default, never block the agent loop. Command stdout/stderr is captured (64 KiB per stream); on a non-zero exit the stderr tail is appended to the warning log.
+- Each matching hook spawns `run` through the platform shell, **fire-and-forget**: failures only `console.warn`, never retried by default, never block the agent loop. Command stdout/stderr is captured (64 KiB per stream); on a non-zero exit the stderr tail is appended to the warning log. The one explicit exception is `SessionStart` + `inject: true`, which is awaited while the agent is created (still per-hook opt-in and fail-open — failures never block creation; see "SessionStart and context injection").
 - **Retries** (`retries` / `retryDelayMs`) apply to both execution channels with the same shape: up to `retries` extra attempts after the first one, with the delay doubling per attempt (`retryDelayMs`, default 500 ms, **capped at 30 s** so one trigger cannot sit in backoff for minutes). **Unloading the plugin (restart / profile reload) aborts an in-flight retry immediately** — backoff sleeps and the pending request included — and records it as `skipped` rather than a failure:
   - `run`: retries **non-zero exit codes** only (spawn failures and timeouts are never retried).
   - `notify` webhook channel: retries **transport failures** (connection reset, timeout) and HTTP **408 / 429 / 5xx**; other 4xx mean the request itself is wrong and are not retried. The default `retries: 0` now means exactly one attempt — before 0.13 the webhook channel hard-coded a single transport retry, which is now folded into `retries`: existing configs that relied on it should set `retries: 1`.
@@ -161,7 +172,7 @@ The `when` filter for `turn/end` matches the `reason.kind` value (`completed`, `
 | `DSH_HOOK_TOOL_ERROR` | tool failure identity `name: code` (tool/result errors) |
 | `DSH_HOOK_TOOL_ERROR_REASON` | human-readable reason the host reports beside that identity (when a failed tool/result carries `reason`) |
 | `DSH_HOOK_TOOL_DURATION_MS` | wall-clock tool execution ms (tool/result; absent when the pairing tool/call was never seen) |
-| `DSH_HOOK_SOURCE` | message / title source kind (`user`, `plugin`, `fallback`, `provider`, …) |
+| `DSH_HOOK_SOURCE` | message / title source kind (`user`, `plugin`, `fallback`, `provider`, …); on `SessionStart`, the start source `startup` / `resume` (the host may also produce `clear` / `compact` in the future) |
 | `DSH_HOOK_DURATION_MS` | turn duration ms (turn/end) |
 | `DSH_HOOK_STATUS` | agent status (`agent/status`) |
 | `DSH_HOOK_ERROR` | error text (`agent/error`, and the failure message on `turn/end` error) |
@@ -278,6 +289,31 @@ The recommended combination against `step/end` / `tool/*` spawn storms:
   maxConcurrent: 2      # safety net: at most 2 processes even when slow
 ```
 
+### SessionStart and context injection (`inject`)
+
+`SessionStart` fires on agent creation / resume, driven by the same host `agent/created` event as the existing event. `source` passes through the host `agent/created` payload value `startup` / `resume` / `clear` / `compact`; DSH 0.4.0-rc.1 actually emits only `startup` and `resume`, while the other values are reserved for future hosts and need no plugin change when emitted. Subagent creation also fires `SessionStart`; to inject only into top-level sessions use `match: { subagent: '^false$' }` (or narrow by `projects` / `match.cwd`). Session lineage fields (`subagent`, `parentSessionId`, `delegationDepth`, `sessionCreatedAt`, `agentPreset`) and the usual `DSH_HOOK_*` variables are available on `SessionStart`.
+
+`SessionStart` hooks without `inject: true` stay fire-and-forget like every other event. Only an explicit `SessionStart` + `run` + `inject: true` hook enters the injection path:
+
+```yaml
+- on: 'SessionStart'
+  match:
+    source: '^(startup|resume)$'
+    subagent: '^false$'
+  inject: true
+  timeoutMs: 5000
+  run: 'node scripts/session-context.mjs'
+```
+
+- **Config constraints**: `inject` defaults to `false`; it is valid only on `SessionStart` and must be combined with `run`, never with `notify` or `debounceMs > 0`. Invalid declarations fail loudly when the plugin loads the profile config, `dry-run` loads the config, a project file is parsed, or the Web editor saves. Trusted project-level `.dsh/hooks.yml` files may also use `inject: true`; untrusted project files are never loaded.
+- **Await and merge**: when matching `inject: true` hooks exist, the serial `agent/created` listener **awaits each one in merged runtime order** (profile hooks first, trusted project-file hooks after). Only exit code `0` with non-empty trimmed stdout contributes; the successful outputs are merged into **one** message delivered through `agent.inject(message)`. The body labels each hook in order as `[dsh-hooks SessionStart hook #N]` followed by its stdout, with a blank line between blocks; `#N` matches the merged runtime list / history `hookIndex` numbering. When no hook produces usable output, nothing is injected.
+- **Message shape**: `{ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'dsh-hooks', form: 'notice', summary } }` (deep-frozen); `summary` looks like `SessionStart hook output (2 hooks)`. The plugin constructs this message matching DSH's `createUserMessage` shape without adding a runtime dependency on `dsh-llm`; it feature-detects `agent.inject` and logs-and-skips on hosts without it without affecting session creation.
+- **Does not wake an idle agent**: this uses `agent.inject()` (not `followup()`) — the message enters DSH's next-step pending queue without starting a turn on its own, and enters model context when the next `followup` / `steer` wakes the agent and admits a step. The first admitted step's user-role batch is typically ordered: **SessionStart injected context → user prompt → AGENTS.md baseline → runtime context** (AGENTS.md is read in the first pre-step, so a checkout update performed by the hook during creation can be read by a new session right away). The injection is a durable pending message in the session inbox: the host may drop it on cancel without inbox retention, and unconsumed injections may remain queued across resume; the plugin does not deduplicate across `SessionStart` events and follows host inbox semantics.
+- **Output limit and failure semantics (fail-open)**: each inject hook's stdout is capped separately at 16 KiB of UTF-8 bytes (cut on a character boundary) with an appended `…[dsh-hooks] output truncated to 16384 bytes` notice when exceeded; `timeoutMs` defaults to 10 s (the process tree is terminated on expiry), and existing execution options such as `retries` keep working. Spawn failure, timeout, non-zero exit, empty output, unavailable `agent.inject()`, or a throwing `inject()` only log warnings/history: **failed output is never injected, the listener never rejects, and session creation is never blocked** (failure history/alerts are still recorded like any normal run).
+- **Cancellation and unload**: while awaiting, the plugin respects the host `agent/created` `payload.signal` (initialization cancelled) and plugin unload/reload, aborts the child and skips injection immediately (recorded as `skipped`), and resolves the listener normally.
+- **Security**: with `inject` enabled, hook stdout becomes model-visible user-role context — a prompt-injection surface. Only configure scripts you trust, especially `inject` inside trusted project-level `.dsh/hooks.yml`. Stdout enters the session log/model context, so never print secrets; the 16 KiB cap applies per hook. `inject: true` blocks agent creation until the hook finishes, so keep commands fast and set a short `timeoutMs`.
+- **Verifying**: `dsh-hooks dry-run SessionStart --field source=resume` simulates with `source=startup` and session-lineage defaults; with `--execute`, inject hooks are awaited and a bounded stdout preview is printed with an explicit notice that there is no live agent session and no real model injection. The Web tester's "Execute" really runs the hook but likewise has no live agent session and does not inject. Real injection happens only when DSH creates/resumes an agent. In the Web editor, when the event is `SessionStart` and the action is `run`, an `inject` checkbox is available under "advanced options" and validated before saving, and the hook list shows an "inject" badge.
+
 ### turn/start carries the initiating message
 
 The session log records `turn/start` *before* the turn's `user/message`, so the prompt text is not readable at turn-start time. When `turn/start` hooks exist, the plugin defers their dispatch until the turn's first direct user message is classified, attaching its text as `DSH_HOOK_CONTENT` (capped at 2000 chars):
@@ -342,7 +378,7 @@ Merge and fault-isolation rules:
 - A directory's `.dsh/hooks.yml` is read only when the session `cwd` matches the `projectHooks` trust list; an untrusted repository's file is never read or executed, even if present.
 - Order: profile hooks first, then the project file's hooks in document order; `hookIndex` in history follows the merged order too (project hooks continue after the profile hooks).
 - A missing file is an empty scope; the plugin **never creates** `.dsh` or the hooks file.
-- Project files use the same schema validation as the profile config (events, `when`, regexes, notification channels, numeric options, `projects`), plus every hook must declare exactly one of `run` or `notify`. Invalid YAML or validation failure disables only that project's hooks — profile hooks keep running — and logs one warning per file revision.
+- Project files use the same schema validation as the profile config (events, `when`, regexes, notification channels, numeric options, `projects`, `inject`), plus every hook must declare exactly one of `run` or `notify`. Trusted project files may also use `SessionStart` + `inject: true` (same trust boundary as command execution); an invalid `inject` declaration (not `SessionStart`, combined with `notify`, missing `run`, or `debounceMs > 0`) invalidates the whole project file. Invalid YAML or validation failure disables only that project's hooks — profile hooks keep running — and logs one warning per file revision.
 - Files are cached by mtime/size; editing a project file takes effect on the next event with no restart.
 - Project-file hooks are not listed/edited by the Web settings panel (which manages the profile's `cordis.patch.yml`); edit the project file directly.
 - Security: this trust boundary is deliberate and off by default — cloning or opening an arbitrary repository never runs commands from its files; only project roots (or controlled glob ranges) explicitly listed in the profile's `projectHooks` are loaded.
@@ -405,9 +441,10 @@ dsh-hooks dry-run turn/end --reason completed --profile web
 # 共 1 个 hook 会触发。加 --execute 实际执行（真实副作用！）
 
 dsh-hooks dry-run tool/call --tool ssh_exec --execute   # end-to-end: actually run the matching hooks
+dsh-hooks dry-run SessionStart --field source=resume --field subagent=false   # simulate resuming a session
 ```
 
-`--execute` **waits for the matching hooks to exit before returning** and reports each one's real result (`↳ … —— exit-0 · 退出码 0 · 998ms`; non-zero exits, timeouts and spawn failures are reported the same way, with an over-long stderr tail truncated). The wait is bounded at 60 s, after which it reports how many hooks are still running — so the command doubles as a "was the notification actually delivered" regression check. Omit `--execute` when you only want to know which hooks would fire.
+`--execute` **waits for the matching hooks to exit before returning** and reports each one's real result (`↳ … —— exit-0 · 退出码 0 · 998ms`; non-zero exits, timeouts and spawn failures are reported the same way, with an over-long stderr tail truncated). The wait is bounded at 60 s, after which it reports how many hooks are still running — so the command doubles as a "was the notification actually delivered" regression check. Omit `--execute` when you only want to know which hooks would fire. `SessionStart` hooks with `inject: true` are awaited under `--execute` too and show a bounded stdout preview, with an explicit notice that dry-run has no live agent session and the preview is not injected into model context.
 
 **Simulating context fields**: documented numeric, string, and boolean context fields can all be given a value to exercise the corresponding `match` filters:
 
@@ -418,6 +455,7 @@ dsh-hooks dry-run tool/result --tool-duration-ms 15000
 dsh-hooks dry-run usage/daily --field usageCacheReadTokens=90000   # generic: --field <name>=<value>
 dsh-hooks dry-run user/message --field subagent=true --field parentSessionId=parent-1 \
   --field agentPreset=standard --field source=agent
+dsh-hooks dry-run SessionStart --field source=resume --field subagent=true
 ```
 
 Simulatable fields:
@@ -426,7 +464,7 @@ Simulatable fields:
 - string: `parentSessionId`, `agentPreset`, `source`, `cwd`
 - boolean: `subagent` (`true` / `false`)
 
-Anything outside the list or of the wrong type is reported as "ignored" rather than dropped silently (numbers must be finite, strings must be strings, booleans accept booleans or the CLI literals `true`/`false`). The mock mirrors the runtime: `turn/end` always carries `runningSubagents` (0 by default), so `match: { runningSubagents: '^0$' }` is reachable in dry-run; session-backed events (`turn/*`, `step/end`, `tool/*`, `user/message`, `session/title`, `approval/*`, `session/created|disposed`, `tree/settled`) carry a top-level session's `subagent=false`, `delegationDepth=0`, and `sessionCreatedAt` (now), with `parentSessionId` / `agentPreset` absent by default and overridable via `--field` to simulate child lineage; `user/message` defaults `source=user` and `session/title` defaults `source=fallback`; `usage/daily` carries "yesterday" plus non-zero token details; `hook/failed`, `usage/daily`, and `agent/*` do not fabricate session-header fields (their real contexts have none). `cwd` defaults to the process directory and can be overridden with `dsh-hooks dry-run user/message --cwd /path/to/repo` or `--field cwd=/path/to/repo` (also a string `fields.cwd` in the tester API) to exercise a hook's `projects` scope.
+Anything outside the list or of the wrong type is reported as "ignored" rather than dropped silently (numbers must be finite, strings must be strings, booleans accept booleans or the CLI literals `true`/`false`). The mock mirrors the runtime: `turn/end` always carries `runningSubagents` (0 by default), so `match: { runningSubagents: '^0$' }` is reachable in dry-run; session-backed events (`turn/*`, `step/end`, `tool/*`, `user/message`, `session/title`, `approval/*`, `session/created|disposed`, `SessionStart`, `tree/settled`) carry a top-level session's `subagent=false`, `delegationDepth=0`, and `sessionCreatedAt` (now), with `parentSessionId` / `agentPreset` absent by default and overridable via `--field` to simulate child lineage; `user/message` defaults `source=user`, `session/title` defaults `source=fallback`, and `SessionStart` defaults `source=startup` (overridable with `--field source=resume`, etc.); `usage/daily` carries "yesterday" plus non-zero token details; `hook/failed`, `usage/daily`, and `agent/*` do not fabricate session-header fields (their real contexts have none). `cwd` defaults to the process directory and can be overridden with `dsh-hooks dry-run user/message --cwd /path/to/repo` or `--field cwd=/path/to/repo` (also a string `fields.cwd` in the tester API) to exercise a hook's `projects` scope.
 
 `dry-run` reads the profile's `cordis.patch.yml` (the `id: dsh-hooks` block) and validates the config (bad regexes fail here).
 
@@ -440,10 +478,10 @@ other built-in languages fall back to English.
 
 - **Status badges**: plugin version, the running profile, hook count, history count, plus live diagnostics (in-flight runs, failures — the failure badge is a button that opens the history filtered to failures)
 - **Profile selector**: the dropdown at the top of the card lists existing profiles only (the running one is labeled and sorted first); it decides which profile the editor, the Feishu flow, and saves target. Picking a different profile shows a "saves only change the target profile" warning
-- **Manual tester** (collapsed by default, state persisted in localStorage): pick an event (18 kinds) + reason/tool and fill the "simulated numeric fields" with context (`runningSubagents`, `durationMs`, usage in/out); session-backed events already carry a top-level session's `subagent=false`, `delegationDepth=0`, `sessionCreatedAt` (and `user/message` / `session/title` a default `source`), so filters like `match: { subagent: '^false$' }` match without filling anything in, while child lineage can be overridden through the API `fields`; "Simulate" shows the per-hook match report, "Execute" really triggers the matching hooks (with a confirmation); the report clears when the inputs change, and a failed request shows its error inline
+- **Manual tester** (collapsed by default, state persisted in localStorage): pick an event (19 kinds) + reason/tool and fill the "simulated numeric fields" with context (`runningSubagents`, `durationMs`, usage in/out); session-backed events already carry a top-level session's `subagent=false`, `delegationDepth=0`, `sessionCreatedAt` (and `user/message` / `session/title` / `SessionStart` a default `source`), so filters like `match: { subagent: '^false$' }` match without filling anything in, while child lineage can be overridden through the API `fields`; "Simulate" shows the per-hook match report, "Execute" really triggers the matching hooks (with a confirmation); the report clears when the inputs change, and a failed request shows its error inline. The manual tester has no live agent session: a `SessionStart` hook with `inject: true` only runs its command and does not inject model context
 - **Notify-channel tests** (collapsed by default): fire a test notification at the webhook (optional Slack summary) / desktop / feishu channel and show the payload preview; once Feishu is connected the feishu channel is preselected
 - **Feishu connect**: scan-to-connect inside the panel — the QR code renders inline (with expiry countdown and a cancel button); after the scan the app is created, credentials + hook config are written, and the connected summary offers a one-click test card, an inline truncation-length editor (50–5000 chars, default 300, with a content preview), a re-connect flow, and a disconnect (inline confirmation, optionally removing the Feishu hooks). Credentials live in `DSH_HOME` (shared by every profile) while hooks are per-profile, so **connected but no Feishu hook in the running profile** shows a warning with a one-click fix that **appends** the five default Feishu hooks (keeping existing hooks). A failed status refresh is not rendered as "not connected" — that would invite a re-scan that overwrites live credentials
-- **Hook list / editor**: a read-only list of the current hooks (event/when/match/run/notify + timeout/retry fields) with one-click "copy YAML" and "history" (jump to that hook's records); the "edit" mode turns it into a form editor whose changes are validated (regexes, run-notify exclusivity) and written back to `cordis.patch.yml` with an automatic backup. Less-used fields live in a per-hook "advanced options" disclosure. Each hook's action dropdown offers `run a command`, `notify webhook`, `notify desktop`, or `notify feishu` (using the credentials from the scan, no script needed)
+- **Hook list / editor**: a read-only list of the current hooks (event/when/match/run/notify + timeout/retry fields, plus an "inject" badge for `inject: true`) with one-click "copy YAML" and "history" (jump to that hook's records); the "edit" mode turns it into a form editor whose changes are validated (regexes, run-notify exclusivity) and written back to `cordis.patch.yml` with an automatic backup. Less-used fields live in a per-hook "advanced options" disclosure, which also holds the `inject` checkbox for `SessionStart` + `run` (allowed on that combination only and validated before saving). Each hook's action dropdown offers `run a command`, `notify webhook`, `notify desktop`, or `notify feishu` (using the credentials from the scan, no script needed)
 - **Execution-history timeline**: at the bottom of the card, **collapsed by default** (the toggle state persists in localStorage) and only fetched while expanded, refreshed every 5s. Expanded, it filters by **event / outcome / session / failures only**, or by a single hook's `#N` (filters persist in localStorage, with a "showing N of M" count and a clear button); each row shows the timestamp (with a date when not today), hook index, duration, exit code, and an expandable long error, and the current view **exports as JSONL** (same shape as the on-disk `history.jsonl`, file name stamped with local time); the panel fetches the latest 200 records and filters in the browser
 
 CLI/headless environments are unaffected: the browser half loads only in the web GUI and the core has no UI runtime dependencies.
@@ -640,11 +678,11 @@ Both forms read the same credentials and go through the same rendering pipeline;
 
 ## Security
 
-Hooks execute arbitrary commands with the dsh process privileges. Only configure commands you trust. Secrets belong in environment variables or the dsh credential store — never in `cordis.patch.yml`.
+Hooks execute arbitrary commands with the dsh process privileges. Only configure commands you trust. Secrets belong in environment variables or the dsh credential store — never in `cordis.patch.yml`. With `SessionStart` + `inject: true`, hook stdout becomes model-visible user-role context and is a prompt-injection surface: allow `inject` only from profile configs and explicitly trusted project files, never generate injected content from untrusted sources, and never print secrets to stdout.
 
 ## Design
 
-Follows the dsh plugin conventions: `dsh.bundle.patch` mounts the plugin row, the plugin listens to the durable `session/event` firehose plus agent lifecycle events, and emissions are irreversible side effects that compensate rather than block (failures warn and never block the agent loop; nothing retries unless `retries` is configured).
+Follows the dsh plugin conventions: `dsh.bundle.patch` mounts the plugin row, the plugin listens to the durable `session/event` firehose plus agent lifecycle events, and emissions are irreversible side effects that compensate rather than block (failures warn and never block the agent loop; nothing retries unless `retries` is configured). The only awaited path is the explicit opt-in `SessionStart` + `inject: true`, which is awaited during agent creation and is equally fail-open — failures never block creation.
 
 ## Development
 

@@ -11,7 +11,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import YAML from 'yaml'
-import { Config, type HookSpec } from './config.js'
+import { Config, type HookSpec, validateHookInject } from './config.js'
 import { compileHookProjectMatchers, compileProjectMatcher } from './project-scope.js'
 
 export const PROJECT_HOOKS_RELATIVE_PATH = '.dsh/hooks.yml'
@@ -75,6 +75,8 @@ export function parseProjectHooks(text: string): {
     if (hasRun === hasNotify) {
       throw new Error(`hook #${index + 1} 必须且只能声明 run 或 notify 之一`)
     }
+    const injectError = validateHookInject(hook, `hook #${index + 1}`)
+    if (injectError !== null) throw new Error(injectError)
   })
   return { hooks, matchers: compileHookProjectMatchers(hooks, 'project hooks') }
 }

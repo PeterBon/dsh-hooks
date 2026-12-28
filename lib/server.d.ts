@@ -88,13 +88,14 @@ export interface HookRoutesOptions {
 /** Sanitized per-hook description for the settings panel (regex sources, no RegExp objects). */
 export declare function describeHooks(hooks: readonly HookSpec[]): {
     index: number;
-    on: "agent/created" | "agent/disposed" | "agent/error" | "agent/status" | "approval/asked" | "approval/decided" | "hook/failed" | "session/created" | "session/disposed" | "session/title" | "step/end" | "tool/call" | "tool/result" | "tree/settled" | "turn/end" | "turn/start" | "usage/daily" | "user/message";
+    on: "SessionStart" | "agent/created" | "agent/disposed" | "agent/error" | "agent/status" | "approval/asked" | "approval/decided" | "hook/failed" | "session/created" | "session/disposed" | "session/title" | "step/end" | "tool/call" | "tool/result" | "tree/settled" | "turn/end" | "turn/start" | "usage/daily" | "user/message";
     when: "aborted" | "blocked" | "completed" | "error" | "forked" | "interrupted" | "max-tokens" | undefined;
     match: {
         [k: string]: string;
     } | undefined;
     projects: string[] | undefined;
     run: string | undefined;
+    inject: boolean | undefined;
     notify: {
         channel: "desktop" | "feishu" | "webhook";
         url: string | undefined;

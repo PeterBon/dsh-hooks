@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import './types.js'
-import { Config, type HookSpec, type TurnEndReasonKind } from './config.js'
+import { Config, type HookSpec, type TurnEndReasonKind, validateHookInject } from './config.js'
 import {
   agentCreatedContext,
   agentDisposedContext,
@@ -13,6 +13,7 @@ import {
   hookFailedContext,
   hookMatches,
   matchFilters,
+  sessionStartContext,
   sessionCreatedContext,
   sessionDisposedContext,
   treeSettledContext,
@@ -24,7 +25,7 @@ import {
 } from './events.js'
 import { eventLabel, type HookContext } from './context.js'
 import { DailyUsageAccumulator, usageTotalsFromContext } from './usage.js'
-import { createHookRunner } from './runner.js'
+import { createHookRunner, type CapturedRunResult } from './runner.js'
 import { fireNotify } from './notify.js'
 import { createHistorySink, type HistorySink, type HookRunRecord } from './history.js'
 import { createFeishuSetupManager } from './feishu-session.js'
@@ -32,6 +33,7 @@ import { registerHookRoutes, type WebServerLike } from './server.js'
 import { detectRunningProfile } from './profile-path.js'
 import { compileHookProjectMatchers } from './project-scope.js'
 import { createProjectHooksLoader } from './project-hooks.js'
+import { buildInjectedText, capInjectOutput, createHookContextMessage } from './inject.js'
 
 export const name = 'dsh-hooks'
 
@@ -152,11 +154,11 @@ export { createHistorySink } from './history.js'
  * exists (web profile). Tells agents the plugin exists and how to cooperate.
  */
 export const DSH_HOOKS_GUIDANCE =
-  '本机已安装 dsh-hooks 插件（DeepSeek Harness 配置驱动生命周期 hooks）：可在 profile 的 cordis.patch.yml 声明「事件 → 命令/通知」的 hook（turn/start、turn/end、tree/settled、step/end、tool/call、tool/result、user/message、approval/asked、approval/decided、session/title、session/created、session/disposed、agent/created、agent/disposed、agent/error、agent/status、hook/failed、usage/daily 共 18 类事件），支持 when 原因过滤、match 字段正则/数值比较过滤（如 \'>10000\'）、projects 项目路径作用域（绝对路径 glob）、受信任项目级 .dsh/hooks.yml（profile 的 projectHooks 显式授权）、stdin JSON 输入、opt-in 重试、执行选项（enabled 停用 / cwd 工作目录 / maxConcurrent + debounceMs 防高频风暴）、内置 webhook/desktop/feishu 通知渠道；执行历史记录于 ~/.dsh/dsh-hooks/history.jsonl，`dsh-hooks tail` 可实时跟踪、`dsh-hooks dry-run <event>` 可模拟事件（含 runningSubagents/usage 等数值字段、cwd）验证配置。用户提到「hooks / 钩子 / 生命周期 / 通知配置」时即指本插件，请据此协作。'
+  '本机已安装 dsh-hooks 插件（DeepSeek Harness 配置驱动生命周期 hooks）：可在 profile 的 cordis.patch.yml 声明「事件 → 命令/通知」的 hook（turn/start、turn/end、tree/settled、step/end、tool/call、tool/result、user/message、approval/asked、approval/decided、session/title、session/created、session/disposed、agent/created、agent/disposed、agent/error、agent/status、hook/failed、usage/daily、SessionStart 共 19 类事件），支持 when 原因过滤、match 字段正则/数值比较过滤（如 \'>10000\'）、projects 项目路径作用域（绝对路径 glob）、受信任项目级 .dsh/hooks.yml（profile 的 projectHooks 显式授权）、stdin JSON 输入、opt-in 重试、执行选项（enabled 停用 / cwd 工作目录 / maxConcurrent + debounceMs 防高频风暴）、SessionStart 的 inject: true（在 agent 创建时等待命令并把 stdout 合并为待处理上下文注入模型，opt-in，失败/超时不阻断会话）、内置 webhook/desktop/feishu 通知渠道；执行历史记录于 ~/.dsh/dsh-hooks/history.jsonl，`dsh-hooks tail` 可实时跟踪、`dsh-hooks dry-run <event>` 可模拟事件（含 runningSubagents/usage 等数值字段、cwd）验证配置。用户提到「hooks / 钩子 / 生命周期 / 通知配置」时即指本插件，请据此协作。'
 
 /** Built-in English counterpart of {@link DSH_HOOKS_GUIDANCE}. */
 export const DSH_HOOKS_GUIDANCE_EN =
-  'The dsh-hooks plugin is installed on this machine (DeepSeek Harness config-driven lifecycle hooks): hooks are declared in the profile\'s cordis.patch.yml as event -> command/notification (18 events: turn/start, turn/end, tree/settled, step/end, tool/call, tool/result, user/message, approval/asked, approval/decided, session/title, session/created, session/disposed, agent/created, agent/disposed, agent/error, agent/status, hook/failed, usage/daily), supporting `when` reason filters, `match` field regex/numeric comparison filters (e.g. \'>10000\'), `projects` path-scope globs, trusted project-level .dsh/hooks.yml files (explicitly allowlisted via the profile\'s projectHooks), stdin JSON input, opt-in retries, execution options (enabled to disable / cwd working directory / maxConcurrent + debounceMs against high-frequency storms), and built-in webhook/desktop/feishu notification channels. Execution history is recorded in ~/.dsh/dsh-hooks/history.jsonl; `dsh-hooks tail` follows it live and `dsh-hooks dry-run <event>` simulates events (including numeric fields such as runningSubagents and usage, and cwd) to validate configuration. When the user mentions "hooks", lifecycle hooks, or notification configuration, they mean this plugin — cooperate accordingly.'
+  'The dsh-hooks plugin is installed on this machine (DeepSeek Harness config-driven lifecycle hooks): hooks are declared in the profile\'s cordis.patch.yml as event -> command/notification (19 events: turn/start, turn/end, tree/settled, step/end, tool/call, tool/result, user/message, approval/asked, approval/decided, session/title, session/created, session/disposed, agent/created, agent/disposed, agent/error, agent/status, hook/failed, usage/daily, SessionStart), supporting `when` reason filters, `match` field regex/numeric comparison filters (e.g. \'>10000\'), `projects` path-scope globs, trusted project-level .dsh/hooks.yml files (explicitly allowlisted via the profile\'s projectHooks), stdin JSON input, opt-in retries, execution options (enabled to disable / cwd working directory / maxConcurrent + debounceMs against high-frequency storms), SessionStart hooks with `inject: true` (await the command at agent creation and deliver combined stdout as pending model context; opt-in, failures/timeouts never block the session), and built-in webhook/desktop/feishu notification channels. Execution history is recorded in ~/.dsh/dsh-hooks/history.jsonl; `dsh-hooks tail` follows it live and `dsh-hooks dry-run <event>` simulates events (including numeric fields such as runningSubagents and usage, and cwd) to validate configuration. When the user mentions "hooks", lifecycle hooks, or notification configuration, they mean this plugin — cooperate accordingly.'
 
 /** Built-in guidance texts selectable through `config.guidance`. */
 export const DSH_HOOKS_GUIDANCE_TEXTS = { zh: DSH_HOOKS_GUIDANCE, en: DSH_HOOKS_GUIDANCE_EN } as const
@@ -183,6 +185,12 @@ export function resolveGuidance(guidance: Config['guidance']): string | undefine
 
 export function apply(ctx: Context, config: Config = {}) {
   const hooks: readonly HookSpec[] = config.hooks ?? []
+  // Validate opt-in SessionStart injection rules up front (only SessionStart +
+  // run, no notify/debounce); malformed declarations fail loudly.
+  hooks.forEach((hook, index) => {
+    const error = validateHookInject(hook, `hook #${index + 1}`)
+    if (error !== null) throw new Error(error)
+  })
   // Validate hook-level `projects` globs up front; malformed patterns must fail
   // loudly instead of silently disabling a hook.
   const profileProjectMatchers = compileHookProjectMatchers(hooks)
@@ -199,6 +207,8 @@ export function apply(ctx: Context, config: Config = {}) {
    * instead of POSTing for minutes after the profile is gone.
    */
   const notifyAbort = new AbortController()
+  /** Teardown signal for awaited SessionStart injections (abort resolves fail-open). */
+  const sessionStartAbort = new AbortController()
 
   // Web-profile extras: /dsh-hooks routes (incl. the Feishu connect flow)
   // and the agent announcement. Both services are optional — CLI/headless
@@ -264,7 +274,8 @@ export function apply(ctx: Context, config: Config = {}) {
     return `${hook.on}${when}: ${action}`.slice(0, 200)
   }
 
-  const runMatching = (ctxValue: HookContext, reasonKind?: TurnEndReasonKind): void => {
+  /** Resolve every currently matching runtime hook, without side effects. */
+  const matchingHooks = (ctxValue: HookContext, reasonKind?: TurnEndReasonKind): RuntimeHook[] => {
     const project = projectHooksLoader.load(ctxValue.cwd)
     // Profile hooks first, then the project's hooks in document order.
     const runtimeHooks: RuntimeHook[] = [
@@ -281,14 +292,22 @@ export function apply(ctx: Context, config: Config = {}) {
         projectsMatch: project.matchers[index] ?? (() => true),
       })),
     ]
-    for (const entry of runtimeHooks) {
+    return runtimeHooks.filter((entry) => {
       const { hook } = entry
       // enabled: false keeps the declaration but silences dispatch entirely —
       // skipped hooks are never failure-streak candidates.
-      if (hook.enabled === false) continue
-      if (!entry.projectsMatch(ctxValue.cwd)) continue
-      if (!hookMatches(hook, ctxValue.event, reasonKind)) continue
-      if (!matchFilters(hook.match, ctxValue)) continue
+      if (hook.enabled === false) return false
+      if (!entry.projectsMatch(ctxValue.cwd)) return false
+      if (!hookMatches(hook, ctxValue.event, reasonKind)) return false
+      if (!matchFilters(hook.match, ctxValue)) return false
+      return true
+    })
+  }
+
+  /** Dispatch matched hooks in order, honoring per-hook trailing debounce. */
+  const dispatchMatchedHooks = (entries: readonly RuntimeHook[], ctxValue: HookContext): void => {
+    for (const entry of entries) {
+      const { hook } = entry
       const debounceMs = hook.debounceMs ?? 0
       if (debounceMs > 0) {
         // Trailing-edge merge, scoped to one hook AND one session: triggers
@@ -317,14 +336,14 @@ export function apply(ctx: Context, config: Config = {}) {
     }
   }
 
-  /**
-   * Dispatch one matched, enabled hook (run or notify). Outcome records are
-   * attributed to the hook index so the failure streak sees the full
-   * run/notify lifecycle (retries included).
-   */
-  const dispatchHook = (entry: RuntimeHook, ctxValue: HookContext): void => {
+  const runMatching = (ctxValue: HookContext, reasonKind?: TurnEndReasonKind): void => {
+    dispatchMatchedHooks(matchingHooks(ctxValue, reasonKind), ctxValue)
+  }
+
+  /** Build the history + consecutive-failure tracker for one hook invocation. */
+  const trackerFor = (entry: RuntimeHook, ctxValue: HookContext): ((record: Omit<HookRunRecord, 'ts'>) => void) => {
     const { hook, id, index } = entry
-    const track = (record: Omit<HookRunRecord, 'ts'>): void => {
+    return (record: Omit<HookRunRecord, 'ts'>): void => {
       // Attribute the record to its hook so the timeline can show `[3]` and a
       // broken hook stays findable even when several share an event.
       history.record({ ...record, hookIndex: index })
@@ -347,6 +366,16 @@ export function apply(ctx: Context, config: Config = {}) {
         alerted.delete(id)
       }
     }
+  }
+
+  /**
+   * Dispatch one matched, enabled hook (run or notify). Outcome records are
+   * attributed to the hook index so the failure streak sees the full
+   * run/notify lifecycle (retries included).
+   */
+  const dispatchHook = (entry: RuntimeHook, ctxValue: HookContext): void => {
+    const { hook, id } = entry
+    const track = trackerFor(entry, ctxValue)
     if (hook.notify) {
       // Retries ride the same per-hook options as `run` (webhook channel only;
       // the desktop channel is a local spawn and never retries). `timeoutMs`
@@ -369,6 +398,65 @@ export function apply(ctx: Context, config: Config = {}) {
       return
     }
     console.warn(`[dsh-hooks] hook 既没有 run 也没有 notify，已跳过：${eventLabel(ctxValue)}`)
+  }
+
+  /**
+   * Await matched `SessionStart` inject hooks and deliver their combined stdout
+   * as one pending model-facing context message. Runs inside the serial
+   * `agent/created` listener before DSH releases queued input, so the message
+   * is claimed by the first admitted step (before the user prompt). Every
+   * failure is contained: session creation must never fail because of a hook.
+   */
+  const deliverSessionStartInjection = async (
+    payload: AgentCreatedPayload,
+    ctxValue: HookContext,
+    entries: readonly RuntimeHook[],
+  ): Promise<undefined> => {
+    try {
+      if (typeof payload.agent.inject !== 'function') {
+        ctx.logger?.warn?.('[dsh-hooks] agent.inject() 不可用，跳过 SessionStart 上下文注入')
+        return undefined
+      }
+      const signal =
+        payload.signal !== undefined
+          ? AbortSignal.any([payload.signal, sessionStartAbort.signal])
+          : sessionStartAbort.signal
+      const blocks: Array<{ index: number; text: string }> = []
+      for (const entry of entries) {
+        if (signal.aborted) return undefined
+        const { hook, id, index } = entry
+        const limiter =
+          hook.maxConcurrent !== undefined && hook.maxConcurrent > 0
+            ? { id: `hook:${id}`, max: hook.maxConcurrent }
+            : undefined
+        const track = trackerFor(entry, ctxValue)
+        let result: CapturedRunResult
+        try {
+          result = await runner.runCaptured(hook, ctxValue, track, limiter, signal)
+        } catch (error) {
+          ctx.logger?.warn?.('[dsh-hooks] SessionStart inject hook 执行失败（已忽略）：%s', String(error))
+          continue
+        }
+        if (signal.aborted) return undefined
+        if (result.outcome !== 'exit-0') continue
+        const capped = capInjectOutput(result.stdout)
+        if (capped.text === '') continue
+        blocks.push({ index, text: capped.text })
+      }
+      if (signal.aborted || blocks.length === 0) return undefined
+      const text = buildInjectedText(blocks)
+      const message = createHookContextMessage(text, blocks.length)
+      try {
+        // Call as a method: DSH's inject() reads the agent instance.
+        payload.agent.inject(message)
+        ctx.logger?.info?.('[dsh-hooks] SessionStart 注入模型上下文：%d 个 hook，%d 字符', blocks.length, text.length)
+      } catch (error) {
+        ctx.logger?.warn?.('[dsh-hooks] agent.inject() 调用失败（已忽略）：%s', String(error))
+      }
+    } catch (error) {
+      ctx.logger?.warn?.('[dsh-hooks] SessionStart inject 派发失败（已忽略）：%s', String(error))
+    }
+    return undefined
   }
 
   // Per-hook-and-session debounce state (trailing timers); keyed by the stable
@@ -595,6 +683,13 @@ export function apply(ctx: Context, config: Config = {}) {
   // Agent lifecycle events.
   ctx.on('agent/created', (payload: AgentCreatedPayload) => {
     runMatching(agentCreatedContext(payload.agent))
+    const sessionStart = sessionStartContext(payload.agent, payload.source)
+    const matched = matchingHooks(sessionStart)
+    const injectEntries = matched.filter((entry) => entry.hook.inject === true)
+    const fireAndForget = matched.filter((entry) => entry.hook.inject !== true)
+    if (fireAndForget.length > 0) dispatchMatchedHooks(fireAndForget, sessionStart)
+    if (injectEntries.length === 0) return undefined
+    return deliverSessionStartInjection(payload, sessionStart, injectEntries)
   })
   ctx.on('agent/disposed', (payload: AgentDisposedPayload) => {
     runMatching(agentDisposedContext(payload.agent))
@@ -616,6 +711,9 @@ export function apply(ctx: Context, config: Config = {}) {
   })
 
   ctx.effect(() => () => {
+    // Resolve any awaited SessionStart injections fail-open before the runner
+    // kills its children, so a plugin unload can never hang session creation.
+    sessionStartAbort.abort()
     runner.dispose()
     for (const entry of debounceTimers.values()) clearTimeout(entry.timer)
     debounceTimers.clear()

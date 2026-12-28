@@ -20,9 +20,39 @@ export const HOOK_EVENTS = [
   'agent/status',
   'hook/failed',
   'usage/daily',
+  'SessionStart',
 ] as const
 
 export type HookEvent = (typeof HOOK_EVENTS)[number]
+
+/** Structural fields needed to validate the opt-in `inject` switch. */
+export interface HookInjectShape {
+  on: string
+  run?: string
+  notify?: unknown
+  inject?: boolean
+  debounceMs?: number
+}
+
+/**
+ * Validate the opt-in model-context injection switch. Returns a user-facing
+ * error message, or null when the hook is valid (or `inject` is not enabled).
+ */
+export function validateHookInject(hook: HookInjectShape, label: string): string | null {
+  if (hook.inject === undefined || hook.inject === false) return null
+  if (typeof hook.inject !== 'boolean') return `${label}：inject 必须是布尔值`
+  if (hook.on !== 'SessionStart') return `${label}：inject 只支持 SessionStart 事件`
+  if (hook.notify !== undefined && hook.notify !== null) {
+    return `${label}：inject 只能与 run 一起使用，不能用于 notify`
+  }
+  if (typeof hook.run !== 'string' || hook.run.trim() === '') {
+    return `${label}：inject: true 需要同时声明 run 命令`
+  }
+  if (hook.debounceMs !== undefined && hook.debounceMs > 0) {
+    return `${label}：inject: true 不支持 debounceMs`
+  }
+  return null
+}
 
 /** `turn/end` reason kinds (from @deepseek-ai/dsh-session TurnEndReasonMap). */
 export const TURN_END_REASONS = [
@@ -107,6 +137,15 @@ export interface HookSpec {
   run?: string
   /** Built-in notification channel. Exactly one of `run` and `notify` must be declared. */
   notify?: NotifySpec | null
+  /**
+   * Opt-in model-context injection (default false). Only valid on
+   * `SessionStart` together with `run`: the plugin awaits the command during
+   * DSH's serial `agent/created` phase and delivers its stdout (merged with
+   * other matching inject hooks, in order) as one pending user-role context
+   * message through `agent.inject()`. Failures/timeouts/empty stdout never
+   * block session creation and inject nothing.
+   */
+  inject?: boolean
   /**
    * How the context reaches the command. `env` (default) passes the
    * `DSH_HOOK_*` variables only; `stdin` additionally writes the full
@@ -197,7 +236,7 @@ export const Config: {
   hooks: Schema.array(
     Schema.object({
       on: Schema.union([...HOOK_EVENTS]).description(
-        '触发事件：turn/start | turn/end | tree/settled | step/end | tool/call | tool/result | user/message | approval/asked | approval/decided | session/title | session/created | session/disposed | agent/created | agent/disposed | agent/error | agent/status | hook/failed | usage/daily',
+        '触发事件：turn/start | turn/end | tree/settled | step/end | tool/call | tool/result | user/message | approval/asked | approval/decided | session/title | session/created | session/disposed | agent/created | agent/disposed | agent/error | agent/status | hook/failed | usage/daily | SessionStart',
       ),
       when: Schema.union([...TURN_END_REASONS]).description(
         '可选过滤：对 turn/end 匹配结束原因（completed/error/aborted/blocked/max-tokens/interrupted/forked；forked 仅重放 fork seed 时出现）；其他事件忽略该字段',
@@ -220,6 +259,11 @@ export const Config: {
         '可选项目作用域：绝对路径 glob 列表（支持 ~/...；纯目录路径同时匹配其子目录）。仅当会话工作目录 cwd 命中任一模式时触发；不写 = 适用于所有项目，空数组或非法模式会在加载时明确报错',
       ),
       run: Schema.string().description('触发时通过系统 shell 执行的命令（与 notify 二选一）'),
+      inject: Schema.boolean()
+        .default(false)
+        .description(
+          '可选（仅 SessionStart + run）：true 时等待命令结束，把 stdout 合并为一条待处理上下文注入会话（agent.inject，在下一次被接纳的 step 进入模型）；默认 false 保持 fire-and-forget；失败/超时/空输出不阻断会话创建且不注入',
+        ),
       notify: Schema.union([
         Schema.object({
           channel: Schema.union(['webhook', 'desktop', 'feishu'] as const)

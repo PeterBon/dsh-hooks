@@ -67,6 +67,7 @@ const EVENTS = [
   'agent/status',
   'hook/failed',
   'usage/daily',
+  'SessionStart',
 ]
 
 const TURN_END_REASONS = ['completed', 'error', 'aborted', 'blocked', 'max-tokens', 'interrupted']
@@ -120,6 +121,7 @@ function hookToYaml(hook: HookWireSpec): string {
   } else if (hook.run !== undefined && hook.run !== '') {
     lines.push(`  run: ${q(hook.run)}`)
   }
+  if (hook.inject === true) lines.push('  inject: true')
   if (hook.timeoutMs !== undefined && hook.timeoutMs !== 10000) lines.push(`  timeoutMs: ${hook.timeoutMs}`)
   if (hook.retries !== undefined && hook.retries !== 0) lines.push(`  retries: ${hook.retries}`)
   if (hook.retryDelayMs !== undefined && hook.retryDelayMs !== 500) lines.push(`  retryDelayMs: ${hook.retryDelayMs}`)
@@ -165,6 +167,7 @@ function toWire(draft: HookWireSpec): HookWireSpec {
     match: draft.match !== undefined && Object.keys(draft.match).length > 0 ? draft.match : undefined,
     projects: draft.projects !== undefined && draft.projects.length > 0 ? draft.projects : undefined,
     run: draft.notify === undefined || draft.notify === null ? draft.run?.trim() || undefined : undefined,
+    inject: draft.inject === true ? true : undefined,
     notify: draft.notify ?? null,
     timeoutMs: draft.timeoutMs,
     retries: draft.retries,
@@ -200,6 +203,7 @@ function descriptorToDraft(hook: HookDescriptor): HookWireSpec {
     match: hook.match !== undefined ? { ...hook.match } : undefined,
     projects: hook.projects !== undefined ? [...hook.projects] : undefined,
     run: hook.run,
+    inject: hook.inject === true ? true : undefined,
     notify:
       hook.notify === undefined
         ? null
@@ -218,6 +222,7 @@ function descriptorToDraft(hook: HookDescriptor): HookWireSpec {
 function advancedSummary(hook: HookWireSpec, t: DshHooksTranslate): string {
   const parts: string[] = []
   if (hook.enabled === false) parts.push(t('advanced.disabled'))
+  if (hook.inject === true) parts.push(t('advanced.inject'))
   if (hook.timeoutMs !== undefined && hook.timeoutMs !== 10000) parts.push(`timeout ${hook.timeoutMs}ms`)
   if (hook.retries !== undefined && hook.retries !== 0) parts.push(t('advanced.retries', { count: hook.retries }))
   if (hook.retryDelayMs !== undefined && hook.retryDelayMs !== 500) {
@@ -653,11 +658,12 @@ export function HooksSettingsCard({ t }: { t: DshHooksTranslate }): ReactNode {
         if (channel === '') return { ...hook, notify: null, run: hook.run ?? '' }
         // The feishu channel takes no url/slack: its credentials live in the
         // config file written by the connect flow below.
-        if (channel === 'feishu') return { ...hook, notify: { channel: 'feishu' }, run: undefined }
+        if (channel === 'feishu') return { ...hook, notify: { channel: 'feishu' }, run: undefined, inject: undefined }
         return {
           ...hook,
           notify: { channel: channel as 'webhook' | 'desktop', url: hook.notify?.url, slack: hook.notify?.slack },
           run: undefined,
+          inject: undefined,
         }
       }),
     )
@@ -722,6 +728,10 @@ export function HooksSettingsCard({ t }: { t: DshHooksTranslate }): ReactNode {
     for (const [i, hook] of wire.entries()) {
       if ((hook.run === undefined || hook.run === '') && (hook.notify === undefined || hook.notify === null)) {
         setSaveMessage({ ok: false, text: t('hooks.saveNeedAction', { index: i + 1 }) })
+        return
+      }
+      if (hook.inject === true && (hook.on !== 'SessionStart' || (hook.notify !== undefined && hook.notify !== null))) {
+        setSaveMessage({ ok: false, text: t('hooks.saveInjectInvalid', { index: i + 1 }) })
         return
       }
     }
@@ -875,6 +885,7 @@ export function HooksSettingsCard({ t }: { t: DshHooksTranslate }): ReactNode {
                         patchDraft(index, {
                           on: e.target.value,
                           when: e.target.value === 'turn/end' ? hook.when : undefined,
+                          inject: e.target.value === 'SessionStart' ? hook.inject : undefined,
                         })
                       }
                     >
@@ -1083,6 +1094,21 @@ export function HooksSettingsCard({ t }: { t: DshHooksTranslate }): ReactNode {
                       />
                     </label>
                   </div>
+                  {hook.on === 'SessionStart' && (hook.notify === undefined || hook.notify === null) && (
+                    <>
+                      <div className="dh-test-row">
+                        <label className="dh-check">
+                          <input
+                            type="checkbox"
+                            checked={hook.inject === true}
+                            onChange={(e) => patchDraft(index, { inject: e.target.checked ? true : undefined })}
+                          />
+                          {t('hooks.injectLabel')}
+                        </label>
+                      </div>
+                      <div className="dh-feishu-hint">{t('hooks.injectHint')}</div>
+                    </>
+                  )}
                 </details>
               </div>
             ))}
@@ -1126,6 +1152,7 @@ export function HooksSettingsCard({ t }: { t: DshHooksTranslate }): ReactNode {
                     {hook.when !== undefined && hook.when !== '' ? ` · ${hook.when}` : ''}
                   </span>
                   {hook.enabled === false && <span className="dh-badge dh-badge-neutral">{t('hooks.disabledBadge')}</span>}
+                  {hook.inject === true && <span className="dh-badge dh-badge-neutral">{t('hooks.injectBadge')}</span>}
                   <span className="dh-hook-action" title={hook.run ?? `notify:${hook.notify?.channel}`}>
                     {hook.run !== undefined && hook.run !== ''
                       ? `run: ${hook.run}`

@@ -38,6 +38,10 @@ declare module '@deepseek-ai/dsh-session/types' {
 /** Agent lifecycle payloads (structural; emitted by dsh-agent's AgentService). */
 export interface AgentCreatedPayload {
   agent: AgentLike
+  /** Why this session lifecycle began (DSH SessionStartSource; startup/resume emitted today). */
+  source?: unknown
+  /** Factory initialization cancellation signal, when the host provides one. */
+  signal?: AbortSignal
 }
 
 export interface AgentDisposedPayload {
@@ -675,6 +679,37 @@ export function agentCreatedContext(agent: AgentLike): HookContext {
     sessionId: String(agent.id),
     cwd: agentCwd(agent),
     timestamp: new Date().toISOString(),
+  }
+}
+
+/**
+ * `SessionStart` context: the same `agent/created` lifecycle edge, enriched
+ * with the DSH start `source` and the session header lineage. `source` is
+ * passed through from the host (DSH 0.4.0-rc.1 emits startup/resume; clear and
+ * compact are reserved by the host type until its driver lands).
+ */
+export function sessionStartContext(agent: AgentLike, source: unknown): HookContext {
+  const session = agent.session as unknown as Session | undefined
+  const sourceKind = typeof source === 'string' && source !== '' ? source : 'startup'
+  const sessionId = session?.id !== undefined ? String(session.id) : String(agent.id)
+  const base: HookContext = {
+    event: 'SessionStart',
+    sessionId,
+    cwd: agentCwd(agent),
+    source: sourceKind,
+    timestamp: new Date().toISOString(),
+  }
+  if (session?.header === undefined) return base
+  let sessionName: string | undefined
+  try {
+    sessionName = sessionTitle(session)
+  } catch {
+    sessionName = undefined
+  }
+  return {
+    ...base,
+    sessionName,
+    ...sessionMeta(session),
   }
 }
 

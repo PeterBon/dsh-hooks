@@ -7,9 +7,25 @@ export interface RunOutcome {
     reason: 'ran' | 'timeout' | 'spawn-failed' | 'skipped';
     detail?: string;
 }
+/** Terminal result of an awaited run, including captured stdout/stderr. */
+export interface CapturedRunResult {
+    outcome: 'exit-0' | 'exit-nonzero' | 'timeout' | 'spawn-failed' | 'skipped';
+    stdout: string;
+    stderr: string;
+    exitCode?: number;
+    durationMs?: number;
+    error?: string;
+    detail?: string;
+}
 /** Track in-flight hook runs so a missing parent never outlives teardown. */
 export interface HookRunner {
     run(spec: HookSpec, ctx: HookContext, recordOverride?: RunRecord, limiter?: RunLimiter): RunOutcome;
+    /**
+     * Run one hook and resolve with its terminal outcome plus captured stdout
+     * (used by SessionStart `inject: true`). Retries reuse the normal retry
+     * budget; an aborted signal terminates the child and resolves `skipped`.
+     */
+    runCaptured(spec: HookSpec, ctx: HookContext, recordOverride?: RunRecord, limiter?: RunLimiter, signal?: AbortSignal): Promise<CapturedRunResult>;
     /** Live counters for the web-panel diagnostics. */
     stats(): HookRunnerStats;
     dispose(): void;

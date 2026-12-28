@@ -39,6 +39,10 @@ declare module '@deepseek-ai/dsh-session/types' {
 /** Agent lifecycle payloads (structural; emitted by dsh-agent's AgentService). */
 export interface AgentCreatedPayload {
     agent: AgentLike;
+    /** Why this session lifecycle began (DSH SessionStartSource; startup/resume emitted today). */
+    source?: unknown;
+    /** Factory initialization cancellation signal, when the host provides one. */
+    signal?: AbortSignal;
 }
 export interface AgentDisposedPayload {
     agent: AgentLike;
@@ -178,6 +182,13 @@ export declare function hookFailedContext(origin: HookContext, hookFailedHook: s
  */
 export declare function usageDailyContext(origin: HookContext, totals: DailyUsageTotals): HookContext;
 export declare function agentCreatedContext(agent: AgentLike): HookContext;
+/**
+ * `SessionStart` context: the same `agent/created` lifecycle edge, enriched
+ * with the DSH start `source` and the session header lineage. `source` is
+ * passed through from the host (DSH 0.4.0-rc.1 emits startup/resume; clear and
+ * compact are reserved by the host type until its driver lands).
+ */
+export declare function sessionStartContext(agent: AgentLike, source: unknown): HookContext;
 export declare function agentDisposedContext(agent: AgentLike): HookContext;
 export declare function agentErrorContext(agent: AgentLike, turn: number | undefined, error: unknown): HookContext;
 export declare function agentStatusContext(agent: AgentLike, status: unknown): HookContext;

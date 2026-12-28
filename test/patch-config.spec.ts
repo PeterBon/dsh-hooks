@@ -85,6 +85,20 @@ describe('validateHookWire', () => {
     expect(validateHookWire([{ ...runHook, projects: ['relative/path'] }])).toContain('绝对路径')
     expect(validateHookWire([{ ...runHook, projects: ['/srv/['] }])).toContain('projects')
   })
+
+  it('accepts inject only on SessionStart + run and validates its shape', () => {
+    expect(validateHookWire([{ on: 'SessionStart', run: 'node context.mjs', inject: true }])).toBeNull()
+    expect(validateHookWire([{ on: 'SessionStart', run: 'node context.mjs', inject: false }])).toBeNull()
+    expect(validateHookWire([{ ...runHook, inject: true }])).toContain('SessionStart')
+    expect(validateHookWire([{ on: 'SessionStart', run: 'x', debounceMs: 50, inject: true }])).toContain('debounceMs')
+    expect(validateHookWire([{ on: 'SessionStart', inject: true }])).toContain('必须且只能')
+    expect(
+      validateHookWire([{ on: 'SessionStart', notify: { channel: 'desktop' }, inject: true }]),
+    ).toContain('notify')
+    expect(
+      validateHookWire([{ on: 'SessionStart', run: 'x', inject: 'true' as unknown as boolean }]),
+    ).toContain('布尔')
+  })
 })
 
 describe('patchTextWithHooks', () => {
@@ -100,6 +114,12 @@ describe('patchTextWithHooks', () => {
     expect(out).toContain('projects:')
     expect(out).toContain('- ~/work/repo')
     expect(out).toContain('- /srv/app/**')
+  })
+
+  it('serializes inject: true and keeps it through read-back', () => {
+    const out = patchTextWithHooks('[]\n', [{ on: 'SessionStart', run: 'node context.mjs', inject: true }])
+    expect(out).toContain('inject: true')
+    expect(out).toContain('- on: SessionStart')
   })
 
   it('replaces hooks while keeping other config and entries', () => {

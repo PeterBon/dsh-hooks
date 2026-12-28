@@ -43,6 +43,8 @@ function writePatch(hooks: unknown[]) {
             for (const pattern of spec.projects) yaml += `\n          - ${JSON.stringify(pattern)}`
           }
           if (spec.run) yaml += `\n        run: ${JSON.stringify(spec.run)}`
+          if (spec.inject !== undefined) yaml += `\n        inject: ${String(spec.inject)}`
+          if (spec.debounceMs !== undefined) yaml += `\n        debounceMs: ${String(spec.debounceMs)}`
           if (spec.match) {
             // Flow style keeps the helper tiny; YAML accepts JSON here.
             const entries = Object.entries(spec.match as Record<string, unknown>)
@@ -93,6 +95,17 @@ describe('loadHooks', () => {
     const bad = writePatch([{ on: 'turn/end', run: 'x', projects: ['relative/path'] }])
     expect(() => loadHooks('web', { patchFile: bad })).toThrow(/绝对路径/)
   })
+
+  it('loads valid SessionStart inject hooks and rejects misplaced inject', () => {
+    const file = writePatch([{ on: 'SessionStart', run: 'echo context', inject: true }])
+    const { hooks } = loadHooks('web', { patchFile: file })
+    expect(hooks[0]).toMatchObject({ on: 'SessionStart', run: 'echo context', inject: true })
+
+    const invalid = writePatch([{ on: 'turn/end', run: 'x', inject: true }])
+    expect(() => loadHooks('web', { patchFile: invalid })).toThrow(/SessionStart/)
+    const debounced = writePatch([{ on: 'SessionStart', run: 'x', inject: true, debounceMs: 100 }])
+    expect(() => loadHooks('web', { patchFile: debounced })).toThrow(/debounceMs/)
+  })
 })
 
 describe('mockContext', () => {
@@ -126,6 +139,22 @@ describe('mockContext', () => {
       expect(ctx.delegationDepth, event).toBeUndefined()
       expect(ctx.sessionCreatedAt, event).toBeUndefined()
     }
+  })
+
+  it('defaults SessionStart source to startup, carries lineage, and allows source overrides', () => {
+    const ctx = mockContext('SessionStart')
+    expect(ctx).toMatchObject({ event: 'SessionStart', source: 'startup', subagent: false, delegationDepth: 0 })
+    expect(typeof ctx.sessionCreatedAt).toBe('number')
+    expect(ctx.sessionCreatedAt).toBeLessThanOrEqual(Date.now())
+
+    const resumed = applyMockFields(ctx, { source: 'resume', subagent: true, parentSessionId: 'parent-1' })
+    expect(resumed.ignored).toEqual([])
+    expect(resumed.ctx).toMatchObject({
+      event: 'SessionStart',
+      source: 'resume',
+      subagent: true,
+      parentSessionId: 'parent-1',
+    })
   })
 
   it('seeds event-specific source defaults', () => {
@@ -197,6 +226,7 @@ describe('describeHook', () => {
     expect(summary).toContain('maxConcurrent:2')
     expect(summary).toContain('debounceMs:250')
     expect(describeHook({ on: 'step/end', run: 'x', enabled: false })).toContain('enabled:false')
+    expect(describeHook({ on: 'SessionStart', run: 'x', inject: true })).toContain('inject:true')
     expect(describeHook({ on: 'tool/result', match: { toolDurationMs: { gt: 10000 } }, run: 'x' })).toContain('"toolDurationMs":"{\\"gt\\":10000}"')
     expect(describeHook({ on: 'tool/result', match: { toolDurationMs: />10000/ }, run: 'x' })).toContain('">10000"')
   })
@@ -261,6 +291,46 @@ describe('runDryRun', () => {
     const text = lines.join('\n')
     expect(text).toContain('exit-nonzero')
     expect(text).toContain('退出码 3')
+  })
+
+  it('previews inject hook stdout on --execute and states that nothing was injected', async () => {
+    const script = join(tmp, 'inject-output.mjs')
+    writeFileSync(script, "process.stdout.write('hello from SessionStart\\nsecond line\\n')\n")
+    const file = writePatch([{ on: 'SessionStart', inject: true, run: `node "${script}"` }])
+    const lines: string[] = []
+    const result = await runDryRun({
+      profile: 'web',
+      event: 'SessionStart',
+      execute: true,
+      paths: { patchFile: file },
+      print: (l) => lines.push(l),
+    })
+    expect(result).toEqual({ matched: 1, total: 1 })
+    const text = lines.join('\n')
+    expect(text).toContain('inject:true')
+    expect(text).toContain('未注入模型上下文')
+    expect(text).toContain('[1] stdout 预览')
+    expect(text).toContain('hello from SessionStart')
+    expect(text).toContain('second line')
+  })
+
+  it('reports non-zero inject hooks without printing a stdout preview', async () => {
+    const script = join(tmp, 'inject-fails.mjs')
+    writeFileSync(script, "process.stdout.write('partial output\\n'); process.exit(2)\n")
+    const file = writePatch([{ on: 'SessionStart', inject: true, run: `node "${script}"` }])
+    const lines: string[] = []
+    await runDryRun({
+      profile: 'web',
+      event: 'SessionStart',
+      execute: true,
+      paths: { patchFile: file },
+      print: (l) => lines.push(l),
+    })
+    const text = lines.join('\n')
+    expect(text).toContain('exit-nonzero')
+    expect(text).toContain('退出码 2')
+    expect(text).not.toContain('stdout 预览')
+    expect(text).not.toContain('partial output')
   })
 
   it('simulates numeric fields so count-based matches become reachable', async () => {    const file = writePatch([
