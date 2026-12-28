@@ -86,8 +86,8 @@ export interface TestLine {
 export interface TestResult {
   event: string
   reason?: string
-  /** Numeric context fields the server actually simulated. */
-  fields?: Record<string, number>
+  /** Context fields the server actually simulated (numeric, string, or boolean). */
+  fields?: Record<string, number | string | boolean>
   executed: boolean
   total: number
   matched: number
@@ -201,7 +201,7 @@ export interface TestRequest {
    * The server rejects unknown names or non-finite values with a 400, which
    * surfaces here as `null` plus a console warning.
    */
-  fields?: Record<string, number>
+  fields?: Record<string, number | string | boolean>
   execute?: boolean
 }
 

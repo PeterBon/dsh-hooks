@@ -336,18 +336,26 @@ dsh-hooks dry-run tool/call --tool ssh_exec --execute   # 端到端真跑匹配�
 
 `--execute` 会**等到匹配的 hook 子进程结束再退出**，并在报告里打印每个 hook 的真实结果（`↳ … —— exit-0 · 退出码 0 · 998ms`，非零退出、超时、spawn 失败同样如实打印，stderr 超长会截断）；等待上限 60 秒，超时会提示仍在运行的 hook 数。这样它可以直接当「通知是否真的送达」的回归工具——如果只想知道会不会触发，不要加 `--execute`。
 
-**模拟数值字段**：数字类上下文（`runningSubagents`、`durationMs`、`toolDurationMs`、`usage*`…）可以直接给定值，用来验证基于数值的 `match`：
+**模拟上下文字段**：数字、字符串、布尔三类已文档化的上下文都可以给定值，用来验证对应的 `match`：
 
 ```sh
 dsh-hooks dry-run turn/end --running-subagents 3
 dsh-hooks dry-run turn/end --duration-ms 1250 --usage-input 120000 --usage-output 45000
 dsh-hooks dry-run tool/result --tool-duration-ms 15000
 dsh-hooks dry-run usage/daily --field usageCacheReadTokens=90000   # 通用写法：--field <名>=<值>
+dsh-hooks dry-run user/message --field subagent=true --field parentSessionId=parent-1 \
+  --field agentPreset=standard --field source=agent
 ```
 
-可模拟字段白名单：`turn`、`step`、`durationMs`、`toolDurationMs`、`runningSubagents`、`totalSubagents`、`treeDurationMs`、`usageTurns`、`usageSessions`、`usageInputTokens`、`usageOutputTokens`、`usageCacheReadTokens`、`usageCacheWriteTokens`、`usageReasoningTokens`。非白名单字段或非法数字不会被静默丢弃——报告里会列出「已忽略无法模拟的字段」。
+可模拟字段：
 
-模拟上下文与运行时保持一致：`turn/end` 一定带 `runningSubagents`（默认 0），所以 README 推荐的 `match: { runningSubagents: '^0$' }` 在 dry-run 里也能命中；`usage/daily` 带「昨天」与非零 token 明细。
+- 数字：`turn`、`step`、`delegationDepth`、`sessionCreatedAt`、`durationMs`、`toolDurationMs`、`runningSubagents`、`totalSubagents`、`treeDurationMs`、`usageTurns`、`usageSessions`、`usageInputTokens`、`usageOutputTokens`、`usageCacheReadTokens`、`usageCacheWriteTokens`、`usageReasoningTokens`
+- 字符串：`parentSessionId`、`agentPreset`、`source`
+- 布尔：`subagent`（`true` / `false`）
+
+非白名单字段或类型不符的值不会被静默丢弃——报告里会列出「已忽略无法模拟的字段」（数字必须是有限数值，字符串必须是字符串，布尔只接受布尔值或 CLI 字面量 `true`/`false`）。
+
+模拟上下文与运行时保持一致：`turn/end` 一定带 `runningSubagents`（默认 0），所以 README 推荐的 `match: { runningSubagents: '^0$' }` 在 dry-run 里也能命中；带会话头的事件（`turn/*`、`step/end`、`tool/*`、`user/message`、`session/title`、`approval/*`、`session/created|disposed`、`tree/settled`）默认带顶层会话的 `subagent=false`、`delegationDepth=0`、`sessionCreatedAt`（当前时间），`parentSessionId` / `agentPreset` 默认缺省，可用 `--field` 覆盖来模拟子代理血缘；`user/message` 默认 `source=user`，`session/title` 默认 `source=fallback`；`usage/daily` 带「昨天」与非零 token 明细；`hook/failed`、`usage/daily` 与 `agent/*` 不伪造会话头字段（这些事件的真实上下文本来就不带）。
 
 `dry-run` 直接读 profile 的 `cordis.patch.yml`（`id: dsh-hooks` 配置块），配置校验（非法正则等）会在这一步报错。
 
@@ -358,7 +366,7 @@ dsh-hooks dry-run usage/daily --field usageCacheReadTokens=90000   # 通用写�
 
 - **状态徽章**：插件版本、运行中的 profile、hook 数、历史条数，以及运行诊断（正在执行的 hook 数、失败数——失败徽章可点击，直接打开只看失败的执行历史）
 - **profile 选择器**：卡片顶部的下拉框（只列出已有的 profile，运行中的标为「（运行中）」并优先排序），决定编辑器 / 飞书连接 / 保存写到哪个 profile；选择与运行中不同时会提示「只改目标 profile」
-- **手动测试**（默认折叠，展开状态记忆于 localStorage）：选事件（18 类）+ reason/tool（reason 下拉给出 `turn/end` 的常见取值）并可在「模拟数字字段」里填入 `runningSubagents` / `durationMs` / usage 输入输出等数值上下文；「模拟」看逐 hook 匹配报告，「执行」真实触发（会二次确认）；切换输入自动清空旧结果，请求失败会就地显示错误
+- **手动测试**（默认折叠，展开状态记忆于 localStorage）：选事件（18 类）+ reason/tool（reason 下拉给出 `turn/end` 的常见取值）并可在「模拟数字字段」里填入 `runningSubagents` / `durationMs` / usage 输入输出等数值上下文；会话类事件默认带顶层会话的 `subagent=false`、`delegationDepth=0`、`sessionCreatedAt`（`user/message` / `session/title` 还带默认 `source`），所以 `match: { subagent: '^false$' }` 这类过滤无需手动填值即可命中，子代理血缘可在接口 `fields` 里覆盖；「模拟」看逐 hook 匹配报告，「执行」真实触发（会二次确认）；切换输入自动清空旧结果，请求失败会就地显示错误
 - **通知渠道测试**（默认折叠）：向 webhook（可选 Slack 摘要）/ desktop / feishu 渠道发一条测试通知，显示发送内容预览；已连接飞书时渠道默认选中 feishu
 - **飞书通知**：网页内扫码连接飞书——显示二维码（含有效期倒计时、可取消），扫码后自动创建应用、写入凭据与 hook 配置；已连接后显示应用摘要，可一键发送测试卡片、调整卡片截断长度（50–5000 字符，默认 300，带正文预览）、重新扫码换绑或断开连接（内联确认，可勾选一并移除飞书 hooks）。飞书凭据在 `DSH_HOME` 里全 profile 共享，而 hooks 是 profile 级的，所以**已连接但当前 profile 没有任何飞书 hook**时会显示警告，并可**追加**缺少的常用 5 条 hook（保留已有 hook）；状态刷新失败时不会退化成「未连接」表单，避免误触重新扫码覆盖凭据
 - **当前 hooks**：只读清单（事件/when/match/run/notify + 超时重试参数），一键「复制 YAML」或「历史」（跳到该 hook 的执行记录）；点「编辑」进入表单编辑器，增删改 hook 后写回 `cordis.patch.yml`（自动备份原文件、写前校验正则与 run/notify 二选一，保存即热加载）。高频参数收进每条 hook 的「高级选项」，默认只露出事件 / when / 动作。每个 hook 的「动作」下拉可选 `执行命令（run）`、`通知 webhook`、`通知 desktop` 或 `通知 feishu`（用扫码写入的凭据，不需要脚本）
@@ -374,7 +382,7 @@ web profile 里（存在共享 webServer 服务时）dsh-hooks 自动注册 `/ds
 | --- | --- | --- |
 | `/dsh-hooks/status` | GET | 插件版本、**运行中的 profile**、**已有 profile 列表**、hook 数、历史条数、**当前 hooks 清单**与运行统计 |
 | `/dsh-hooks/history?n=50` | GET | 最近 N 条执行历史（JSON envelope） |
-| `/dsh-hooks/test` | POST | 模拟事件评估：`{"event":"tool/call","tool":"ssh_exec","execute":false}` 返回逐 hook 匹配报告；可用 `fields` 覆盖数值上下文（`{"event":"turn/end","fields":{"runningSubagents":2}}`，非法字段返回 400）；`execute: true` 真跑匹配的 hook |
+| `/dsh-hooks/test` | POST | 模拟事件评估：`{"event":"tool/call","tool":"ssh_exec","execute":false}` 返回逐 hook 匹配报告；可用 `fields` 覆盖数字 / 字符串 / 布尔上下文（`{"event":"turn/end","fields":{"runningSubagents":2}}`、`{"event":"user/message","fields":{"subagent":true,"parentSessionId":"parent-1","agentPreset":"standard","source":"agent"}}`，未知字段或类型不符返回 400）；`execute: true` 真跑匹配的 hook |
 | `/dsh-hooks/notify/test` | POST | 向指定渠道发测试通知：`{"channel":"webhook","url":…,"slack":true}`、`{"channel":"desktop"}` 或 `{"channel":"feishu"}`（用扫码写入的凭据），返回发送内容预览 |
 | `/dsh-hooks/hooks/save` | POST | 保存 hook 列表：`{"profile":"web","hooks":[…]}`——校验（事件/when/正则/run-notify 二选一）后写回 cordis.patch.yml，自动备份原文件 |
 | `/dsh-hooks/feishu/status` | GET | 飞书连接摘要（app id / 目标均已打码，绝不返回 secret）+ 扫码会话快照 + 截断长度 + 正文预览 |

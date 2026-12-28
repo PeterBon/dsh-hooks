@@ -47,20 +47,38 @@ export declare function loadHistoryPath(profile: string, paths?: {
 /**
  * Numeric context fields a simulated event may override — the ones a `match`
  * comparison can meaningfully target. Strings keep their dedicated CLI flag /
- * tester input (`--tool`, `--session-name`, …) and the mock defaults.
+ * tester input (`--tool`, `--session-name`, …) and the mock defaults; the
+ * documented string/boolean context fields are listed separately below.
  */
-export declare const MOCK_NUMERIC_FIELDS: readonly ['turn', 'step', 'durationMs', 'toolDurationMs', 'runningSubagents', 'totalSubagents', 'treeDurationMs', 'usageTurns', 'usageSessions', 'usageInputTokens', 'usageOutputTokens', 'usageCacheReadTokens', 'usageCacheWriteTokens', 'usageReasoningTokens'];
+export declare const MOCK_NUMERIC_FIELDS: readonly ['turn', 'step', 'delegationDepth', 'sessionCreatedAt', 'durationMs', 'toolDurationMs', 'runningSubagents', 'totalSubagents', 'treeDurationMs', 'usageTurns', 'usageSessions', 'usageInputTokens', 'usageOutputTokens', 'usageCacheReadTokens', 'usageCacheWriteTokens', 'usageReasoningTokens'];
 export type MockNumericField = (typeof MOCK_NUMERIC_FIELDS)[number];
+/**
+ * Documented string context fields a simulated event may override (e.g. to
+ * exercise `match: { parentSessionId: '^…' }` or a non-default `source`).
+ */
+export declare const MOCK_STRING_FIELDS: readonly ['parentSessionId', 'agentPreset', 'source'];
+export type MockStringField = (typeof MOCK_STRING_FIELDS)[number];
+/**
+ * Documented boolean context fields a simulated event may override. The CLI
+ * passes `--field subagent=true|false` as text, so those literals are coerced.
+ */
+export declare const MOCK_BOOLEAN_FIELDS: readonly ['subagent'];
+export type MockBooleanField = (typeof MOCK_BOOLEAN_FIELDS)[number];
+/** Every context field `applyMockFields` accepts (numeric, string, boolean). */
+export declare const MOCK_OVERRIDE_FIELDS: readonly ["turn", "step", "delegationDepth", "sessionCreatedAt", "durationMs", "toolDurationMs", "runningSubagents", "totalSubagents", "treeDurationMs", "usageTurns", "usageSessions", "usageInputTokens", "usageOutputTokens", "usageCacheReadTokens", "usageCacheWriteTokens", "usageReasoningTokens", "parentSessionId", "agentPreset", "source", "subagent"];
+export type MockOverrideField = (typeof MOCK_OVERRIDE_FIELDS)[number];
 export interface MockFieldsResult {
     ctx: HookContext;
-    /** Keys that were dropped: unknown field names or non-finite numbers. */
+    /** Keys that were dropped: unknown field names or a value of the wrong type. */
     ignored: string[];
 }
 /**
- * Apply explicit numeric overrides to a simulated context. Values must be
- * finite numbers; anything else (unknown field, string, NaN) is reported in
- * `ignored` instead of being silently coerced — a tester must never "pass"
- * because a filter was fed the wrong type.
+ * Apply explicit overrides to a simulated context. Numeric fields accept only
+ * finite numbers, string fields only strings, and boolean fields booleans (or
+ * the `'true'`/`'false'` text the CLI passes through `--field`). Anything else
+ * (unknown field or the wrong type) is reported in `ignored` instead of being
+ * silently coerced for a numeric field — a tester must never "pass" because a
+ * filter was fed the wrong type.
  */
 export declare function applyMockFields(ctx: HookContext, fields: Record<string, unknown> | undefined): MockFieldsResult;
 /** A synthetic context for the simulated event, overridable per field. */
