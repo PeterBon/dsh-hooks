@@ -379,9 +379,11 @@ Anything outside the list or of the wrong type is reported as "ignored" rather t
 
 ## Web GUI
 
-After install, the dsh web settings panel gains a "Hooks" section (beside General and Plugins);
+After install, the dsh web settings panel gains a "Hooks" section ("Hooks 设置" in Simplified Chinese; beside General and Plugins);
 from dsh 0.2.2-rc.4 on, the Plugins page shows the same section too (closing it there returns to
-the view it was opened from rather than leaving settings):
+the view it was opened from rather than leaving settings). The card copy is localized in Simplified Chinese and English,
+registered as the `dshHooks` dictionary through the DSH client locale service and following the language preference in Settings live;
+other built-in languages fall back to English.
 
 - **Status badges**: plugin version, the running profile, hook count, history count, plus live diagnostics (in-flight runs, failures — the failure badge is a button that opens the history filtered to failures)
 - **Profile selector**: the dropdown at the top of the card lists existing profiles only (the running one is labeled and sorted first); it decides which profile the editor, the Feishu flow, and saves target. Picking a different profile shows a "saves only change the target profile" warning

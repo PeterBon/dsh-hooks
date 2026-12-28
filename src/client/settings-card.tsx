@@ -19,6 +19,7 @@ import {
   HISTORY_OUTCOMES,
   historyExportName,
   historyToJsonl,
+  NETWORK_ERROR,
   outcomeLabel,
   outcomeTone,
   postFeishuCancel,
@@ -38,6 +39,7 @@ import {
   type StatusInfo,
   type TestResult,
 } from './api.ts'
+import type { DshHooksLocaleKey, DshHooksTranslate } from './i18n.ts'
 
 // Card styles are injected once at apply time (settings-card.module.css?inline
 // in index.ts); every class name below is a stable dh-* literal.
@@ -207,20 +209,22 @@ function descriptorToDraft(hook: HookDescriptor): HookWireSpec {
 }
 
 /** One-line summary of the non-default advanced values, for the collapsed row. */
-function advancedSummary(hook: HookWireSpec): string {
+function advancedSummary(hook: HookWireSpec, t: DshHooksTranslate): string {
   const parts: string[] = []
-  if (hook.enabled === false) parts.push('已停用')
+  if (hook.enabled === false) parts.push(t('advanced.disabled'))
   if (hook.timeoutMs !== undefined && hook.timeoutMs !== 10000) parts.push(`timeout ${hook.timeoutMs}ms`)
-  if (hook.retries !== undefined && hook.retries !== 0) parts.push(`重试 ${hook.retries}`)
-  if (hook.retryDelayMs !== undefined && hook.retryDelayMs !== 500) parts.push(`间隔 ${hook.retryDelayMs}ms`)
+  if (hook.retries !== undefined && hook.retries !== 0) parts.push(t('advanced.retries', { count: hook.retries }))
+  if (hook.retryDelayMs !== undefined && hook.retryDelayMs !== 500) {
+    parts.push(t('advanced.interval', { ms: hook.retryDelayMs }))
+  }
   if (hook.cwd !== undefined && hook.cwd !== '') parts.push(`cwd ${hook.cwd}`)
-  if (hook.maxConcurrent !== undefined) parts.push(`并发 ≤${hook.maxConcurrent}`)
-  if (hook.debounceMs !== undefined && hook.debounceMs > 0) parts.push(`去抖 ${hook.debounceMs}ms`)
-  return parts.length === 0 ? '（默认）' : `（${parts.join(' · ')}）`
+  if (hook.maxConcurrent !== undefined) parts.push(t('advanced.maxConcurrent', { count: hook.maxConcurrent }))
+  if (hook.debounceMs !== undefined && hook.debounceMs > 0) parts.push(t('advanced.debounce', { ms: hook.debounceMs }))
+  return parts.length === 0 ? t('advanced.default') : t('advanced.wrapped', { parts: parts.join(' · ') })
 }
 
 /** Settings-slot component; the shell's slot machinery supplies the props. */
-export function HooksSettingsCard(_props: object): ReactNode {
+export function HooksSettingsCard({ t }: { t: DshHooksTranslate }): ReactNode {
   const [status, setStatus] = useState<StatusInfo | null>(null)
   const [history, setHistory] = useState<HistoryRecord[] | null>(null)
   const [historyLoaded, setHistoryLoaded] = useState(false)
@@ -293,6 +297,10 @@ export function HooksSettingsCard(_props: object): ReactNode {
   const [countdown, setCountdown] = useState<number | null>(null)
   const [disconnectOpen, setDisconnectOpen] = useState(false)
   const [disconnectRemoveHooks, setDisconnectRemoveHooks] = useState(true)
+
+  /** Map the transport-failure sentinel to localized copy; server text is shown as returned. */
+  const errorText = (message: string | undefined, fallbackKey: DshHooksLocaleKey): string =>
+    message === undefined || message === '' ? t(fallbackKey) : message === NETWORK_ERROR ? t('error.network') : message
 
   // Hook editor.
   const [editing, setEditing] = useState(false)
@@ -373,7 +381,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
 
   const runTest = async (execute: boolean) => {
     if (testBusy) return
-    if (execute && !window.confirm('将真实触发匹配的 hook（执行命令或发送通知，有实际副作用），继续？')) return
+    if (execute && !window.confirm(t('test.confirmExecute'))) return
     setTestBusy(true)
     setTestError(null)
     const result = await postTestDetailed({
@@ -386,7 +394,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
     setTestBusy(false)
     if (!result.ok) {
       setTestResult(null)
-      setTestError(result.error)
+      setTestError(errorText(result.error, 'error.requestFailed'))
       return
     }
     setTestResult(result.result)
@@ -417,8 +425,8 @@ export function HooksSettingsCard(_props: object): ReactNode {
     setNotifyResult(null)
     const result = await postNotifyTest(notifyChannel, notifyUrl.trim() || undefined, notifySlack)
     setNotifyBusy(false)
-    if (!result.ok) setNotifyResult({ ok: false, text: result.error ?? '发送失败' })
-    else setNotifyResult({ ok: true, text: result.message ?? '已发送', preview: result.preview })
+    if (!result.ok) setNotifyResult({ ok: false, text: errorText(result.error, 'error.sendFailed') })
+    else setNotifyResult({ ok: true, text: t('notify.sent'), preview: result.preview })
   }
 
   /** Profile whose hooks are live — the editor target the user actually means. */
@@ -463,21 +471,20 @@ export function HooksSettingsCard(_props: object): ReactNode {
   const profileHint = (): ReactNode => {
     const target = profile.trim()
     if (runningProfile === '') {
-      return <div className="dh-feishu-hint">hooks 与 cordis.patch.yml 都是 profile 级的。</div>
+      return <div className="dh-feishu-hint">{t('profile.hintScope')}</div>
     }
     if (target !== '' && target !== runningProfile) {
       return (
         <div className="dh-feishu-warn">
-          运行中的 profile 是 <strong>{runningProfile}</strong>，当前目标是 <strong>{target}</strong>：保存只会改 {target}{' '}
-          的配置，运行中 profile 的会话不会推送。
+          {t('profile.diffPrefix')}
+          <strong>{runningProfile}</strong>
+          {t('profile.diffMiddle')}
+          <strong>{target}</strong>
+          {t('profile.diffSuffix', { target })}
         </div>
       )
     }
-    return (
-      <div className="dh-feishu-hint">
-        运行中的 profile：{runningProfile}（hooks 是 profile 级的；飞书凭据在 DSH_HOME 里共享）
-      </div>
-    )
+    return <div className="dh-feishu-hint">{t('profile.hintRunning', { profile: runningProfile })}</div>
   }
 
   /**
@@ -500,7 +507,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
         ),
     )
     if (missing.length === 0) {
-      setConfigMessage({ ok: true, text: '当前 profile 已经具备这 5 条常用飞书 hook，无需写入。' })
+      setConfigMessage({ ok: true, text: t('feishu.addedHooks') })
       return
     }
     setFeishuBusy(true)
@@ -508,12 +515,16 @@ export function HooksSettingsCard(_props: object): ReactNode {
     const result = await postHooksSave(target, [...source, ...missing])
     setFeishuBusy(false)
     if (!result.ok) {
-      setConfigMessage({ ok: false, text: result.error ?? '写入失败' })
+      setConfigMessage({ ok: false, text: errorText(result.error, 'error.writeFailed') })
       return
     }
     setConfigMessage({
       ok: true,
-      text: `✅ 已补上 ${missing.length} 条飞书 hook（共 ${result.hookCount ?? source.length + missing.length} 条）到 ${target} profile（原文件已备份）。`,
+      text: t('feishu.addedSuccess', {
+        added: missing.length,
+        total: result.hookCount ?? source.length + missing.length,
+        profile: target,
+      }),
     })
     void refresh()
   }
@@ -532,7 +543,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
     )
     setFeishuBusy(false)
     if (!result.ok) {
-      setFeishuError(result.error ?? '启动扫码失败')
+      setFeishuError(errorText(result.error, 'error.startScanFailed'))
       return
     }
     if (result.setup !== undefined) {
@@ -565,31 +576,31 @@ export function HooksSettingsCard(_props: object): ReactNode {
     setFeishuBusy(true)
     const result = await postFeishuTest()
     setFeishuBusy(false)
-    if (!result.ok) setFeishuError(result.error ?? '发送失败')
-    else setTestMessage(result.message ?? '已发送')
+    if (!result.ok) setFeishuError(errorText(result.error, 'error.sendFailed'))
+    else setTestMessage(t('feishu.testSent'))
   }
 
   const saveTruncate = async () => {
     if (feishuBusy) return
     const raw = truncateDraft ?? String(feishu?.resultMaxChars ?? DEFAULT_TRUNCATE)
     if (raw.trim() === '') {
-      setConfigMessage({ ok: false, text: '请输入数字' })
+      setConfigMessage({ ok: false, text: t('feishu.enterNumber') })
       return
     }
     const value = Number(raw)
     if (!Number.isFinite(value)) {
-      setConfigMessage({ ok: false, text: '请输入数字' })
+      setConfigMessage({ ok: false, text: t('feishu.enterNumber') })
       return
     }
     setFeishuBusy(true)
     const result = await postFeishuConfig(value)
     setFeishuBusy(false)
     if (!result.ok) {
-      setConfigMessage({ ok: false, text: result.error ?? '保存失败' })
+      setConfigMessage({ ok: false, text: errorText(result.error, 'error.saveFailed') })
       return
     }
     setTruncateDraft(null)
-    setConfigMessage({ ok: true, text: `已保存：卡片内容最长 ${result.resultMaxChars} 字符` })
+    setConfigMessage({ ok: true, text: t('feishu.truncateSaved', { chars: result.resultMaxChars ?? value }) })
     void refresh()
   }
 
@@ -602,9 +613,9 @@ export function HooksSettingsCard(_props: object): ReactNode {
       disconnectRemoveHooks,
     )
     setFeishuBusy(false)
-    if (!result.ok) setFeishuError(result.error ?? '断开失败')
+    if (!result.ok) setFeishuError(errorText(result.error, 'error.disconnectFailed'))
     else {
-      setConfigMessage({ ok: true, text: result.message ?? '已断开' })
+      setConfigMessage({ ok: true, text: t('feishu.disconnected') })
       setDisconnectOpen(false)
     }
     void refresh()
@@ -703,22 +714,23 @@ export function HooksSettingsCard(_props: object): ReactNode {
     const wire = draftHooks.map(toWire)
     for (const [i, hook] of wire.entries()) {
       if ((hook.run === undefined || hook.run === '') && (hook.notify === undefined || hook.notify === null)) {
-        setSaveMessage({ ok: false, text: `hook #${i + 1}：请填写 run 命令或选择通知渠道` })
+        setSaveMessage({ ok: false, text: t('hooks.saveNeedAction', { index: i + 1 }) })
         return
       }
     }
     setSaveBusy(true)
-    const result = await postHooksSave(profile.trim() !== '' ? profile.trim() : 'web', wire)
+    const target = profile.trim() !== '' ? profile.trim() : 'web'
+    const result = await postHooksSave(target, wire)
     setSaveBusy(false)
     if (!result.ok) {
-      setSaveMessage({ ok: false, text: result.error ?? '保存失败' })
+      setSaveMessage({ ok: false, text: errorText(result.error, 'error.saveFailed') })
       return
     }
     const detail =
       result.patchFile !== undefined
-        ? `写入 ${result.patchFile}${result.backupPath !== undefined ? `\n备份 ${result.backupPath}` : ''}`
+        ? `${t('hooks.writeFile', { file: result.patchFile })}${result.backupPath !== undefined ? `\n${t('hooks.backupFile', { file: result.backupPath })}` : ''}`
         : undefined
-    setSaveMessage({ ok: true, text: result.message ?? '已保存', detail })
+    setSaveMessage({ ok: true, text: t('hooks.saveSuccess', { count: result.hookCount ?? wire.length, profile: target }), detail })
     setEditing(false)
     setDraftHooks([])
     void refresh()
@@ -765,17 +777,19 @@ export function HooksSettingsCard(_props: object): ReactNode {
               {status.profile !== undefined && status.profile !== '' && (
                 <span className="dh-badge">{status.profile} profile</span>
               )}
-              <span className="dh-badge">{status.hookCount} 个 hook</span>
-              <span className="dh-badge">{status.historyCount} 条记录</span>
-              {status.stats.inFlight > 0 && <span className="dh-badge">{status.stats.inFlight} 个运行中</span>}
+              <span className="dh-badge">{t('badge.hooks', { count: status.hookCount })}</span>
+              <span className="dh-badge">{t('badge.records', { count: status.historyCount })}</span>
+              {status.stats.inFlight > 0 && (
+                <span className="dh-badge">{t('badge.running', { count: status.stats.inFlight })}</span>
+              )}
               {status.stats.recentFailures > 0 && (
                 <button
                   type="button"
                   className="dh-badge dh-badge-bad dh-badge-button"
-                  title="只看失败和超时记录"
+                  title={t('badge.failuresTitle')}
                   onClick={showFailures}
                 >
-                  {status.stats.recentFailures} 次失败
+                  {t('badge.failures', { count: status.stats.recentFailures })}
                 </button>
               )}
             </>
@@ -785,21 +799,21 @@ export function HooksSettingsCard(_props: object): ReactNode {
 
       <div className="dh-profile">
         <label className="dh-field dh-field-narrow">
-          <span className="dh-field-label">profile（写入目标）</span>
+          <span className="dh-field-label">{t('profile.label')}</span>
           <select
             className="dh-select"
             value={profile}
-            title="只列出已有的 profile；运行中的 profile 会标注"
+            title={t('profile.selectTitle')}
             onChange={(e) => chooseProfile(e.target.value)}
           >
             {profile === '' && (
               <option value="" disabled>
-                请选择 profile
+                {t('profile.selectPlaceholder')}
               </option>
             )}
             {profileOptions().map((name) => (
               <option key={name} value={name}>
-                {name === runningProfile ? `${name}（运行中）` : name}
+                {name === runningProfile ? t('profile.runningSuffix', { name }) : name}
               </option>
             ))}
           </select>
@@ -809,7 +823,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
 
       {loadError && (
         <div className="dh-error-banner" role="alert">
-          <span>无法访问 /dsh-hooks/* 路由：请确认 dsh-hooks 核心插件已安装且已在本 profile 生效。</span>
+          <span>{t('error.routeUnreachable')}</span>
           <button
             type="button"
             className="dh-button dh-error-retry"
@@ -818,16 +832,19 @@ export function HooksSettingsCard(_props: object): ReactNode {
               void refresh()
             }}
           >
-            重试
+            {t('common.retry')}
           </button>
         </div>
       )}
 
       <section className="dh-section">
         <div className="dh-section-head">
-          <h3 className="dh-section-title">当前 hooks{status !== null ? ` · ${status.hookCount}` : ''}</h3>
+          <h3 className="dh-section-title">
+            {t('hooks.title')}
+            {status !== null ? ` · ${status.hookCount}` : ''}
+          </h3>
           <button type="button" className="dh-button dh-toggle" onClick={startEdit}>
-            {editing ? '取消编辑' : '编辑'}
+            {editing ? t('hooks.cancelEdit') : t('hooks.edit')}
           </button>
         </div>
         {!editing && saveMessage !== null && saveMessage.ok && (
@@ -838,12 +855,12 @@ export function HooksSettingsCard(_props: object): ReactNode {
         )}
         {editing ? (
           <div className="dh-hook-editor">
-            {draftHooks.length === 0 && <div className="dh-empty">还没有 hook，点「新增 hook」开始。</div>}
+            {draftHooks.length === 0 && <div className="dh-empty">{t('hooks.emptyEditor')}</div>}
             {draftHooks.map((hook, index) => (
               <div className="dh-hook dh-hook-editing" key={index}>
                 <div className="dh-test-row">
                   <label className="dh-field">
-                    <span className="dh-field-label">事件</span>
+                    <span className="dh-field-label">{t('hooks.eventLabel')}</span>
                     <select
                       className="dh-select"
                       value={hook.on}
@@ -863,13 +880,13 @@ export function HooksSettingsCard(_props: object): ReactNode {
                   </label>
                   {hook.on === 'turn/end' && (
                     <label className="dh-field">
-                      <span className="dh-field-label">when（可选）</span>
+                      <span className="dh-field-label">{t('hooks.whenLabel')}</span>
                       <select
                         className="dh-select"
                         value={hook.when ?? ''}
                         onChange={(e) => patchDraft(index, { when: e.target.value === '' ? undefined : e.target.value })}
                       >
-                        <option value="">全部原因</option>
+                        <option value="">{t('hooks.whenAll')}</option>
                         {TURN_END_REASONS.map((name) => (
                           <option key={name} value={name}>
                             {name}
@@ -879,16 +896,16 @@ export function HooksSettingsCard(_props: object): ReactNode {
                     </label>
                   )}
                   <label className="dh-field">
-                    <span className="dh-field-label">动作</span>
+                    <span className="dh-field-label">{t('hooks.actionLabel')}</span>
                     <select
                       className="dh-select"
                       value={hook.notify !== undefined && hook.notify !== null ? hook.notify.channel : ''}
                       onChange={(e) => patchAction(index, e.target.value)}
                     >
-                      <option value="">执行命令（run）</option>
-                      <option value="webhook">通知 webhook</option>
-                      <option value="desktop">通知 desktop</option>
-                      <option value="feishu">通知 feishu</option>
+                      <option value="">{t('hooks.actionRun')}</option>
+                      <option value="webhook">{t('hooks.actionWebhook')}</option>
+                      <option value="desktop">{t('hooks.actionDesktop')}</option>
+                      <option value="feishu">{t('hooks.actionFeishu')}</option>
                     </select>
                   </label>
                 </div>
@@ -896,7 +913,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                   hook.notify.channel === 'webhook' ? (
                     <div className="dh-test-row">
                       <label className="dh-field">
-                        <span className="dh-field-label">URL（留空用 DSH_HOOKS_WEBHOOK_URL）</span>
+                        <span className="dh-field-label">{t('hooks.urlLabel')}</span>
                         <input
                           className="dh-input"
                           value={hook.notify.url ?? ''}
@@ -912,15 +929,15 @@ export function HooksSettingsCard(_props: object): ReactNode {
                             patchDraft(index, { notify: { ...hook.notify!, slack: e.target.checked } })
                           }
                         />
-                        Slack 单行摘要
+                        {t('hooks.slackSummary')}
                       </label>
                     </div>
                   ) : hook.notify.channel === 'feishu' ? (
                     <div className="dh-feishu-hint">
-                      feishu：通过「飞书通知」里连接的凭据发送卡片（未连接时会发送失败）。
+                      {t('hooks.feishuHint')}
                     </div>
                   ) : (
-                    <div className="dh-feishu-hint">desktop：弹出系统桌面通知（内容为事件摘要）。</div>
+                    <div className="dh-feishu-hint">{t('hooks.desktopHint')}</div>
                   )
                 ) : (
                   <input
@@ -936,18 +953,18 @@ export function HooksSettingsCard(_props: object): ReactNode {
                       className="dh-input dh-match-key"
                       value={field}
                       onChange={(e) => patchMatchKey(index, field, e.target.value)}
-                      placeholder="字段（tool）"
+                      placeholder={t('hooks.matchKeyPlaceholder')}
                     />
                     <input
                       className="dh-input"
                       value={pattern}
                       onChange={(e) => patchMatchValue(index, field, e.target.value)}
-                      placeholder="正则或数值比较（^(rm|git|ssh) / >10000）"
+                      placeholder={t('hooks.matchValuePlaceholder')}
                     />
                     <button
                       type="button"
                       className="dh-button"
-                      aria-label={`删除匹配字段 ${field}`}
+                      aria-label={t('hooks.removeMatchAria', { field })}
                       onClick={() => removeMatch(index, field)}
                     >
                       ×
@@ -956,15 +973,18 @@ export function HooksSettingsCard(_props: object): ReactNode {
                 ))}
                 <div className="dh-test-row dh-hook-actions">
                   <button type="button" className="dh-button dh-button-small" onClick={() => addMatch(index)}>
-                    + 添加匹配字段
+                    {t('hooks.addMatch')}
                   </button>
-                  <span className="dh-feishu-hint">高级：{advancedSummary(hook)}</span>
+                  <span className="dh-feishu-hint">
+                    {t('hooks.advancedPrefix')}
+                    {advancedSummary(hook, t)}
+                  </span>
                   <button type="button" className="dh-button dh-button-small dh-button-danger" onClick={() => removeDraft(index)}>
-                    删除
+                    {t('hooks.delete')}
                   </button>
                 </div>
                 <details className="dh-advanced">
-                  <summary>高级选项</summary>
+                  <summary>{t('hooks.advancedOptions')}</summary>
                   <div className="dh-test-row">
                     <label className="dh-field">
                       <span className="dh-field-label">timeoutMs</span>
@@ -1005,8 +1025,8 @@ export function HooksSettingsCard(_props: object): ReactNode {
                         value={hook.enabled === false ? 'false' : 'true'}
                         onChange={(e) => patchDraft(index, { enabled: e.target.value === 'true' })}
                       >
-                        <option value="true">启用</option>
-                        <option value="false">停用</option>
+                        <option value="true">{t('hooks.enable')}</option>
+                        <option value="false">{t('hooks.disable')}</option>
                       </select>
                     </label>
                     <label className="dh-field">
@@ -1015,7 +1035,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                         className="dh-input"
                         value={hook.cwd ?? ''}
                         onChange={(e) => patchDraft(index, { cwd: e.target.value })}
-                        placeholder="session 或绝对路径"
+                        placeholder={t('hooks.cwdPlaceholder')}
                       />
                     </label>
                     <label className="dh-field">
@@ -1025,7 +1045,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                         type="number"
                         value={hook.maxConcurrent ?? ''}
                         onChange={(e) => patchDraft(index, { maxConcurrent: parseNum(e.target.value) })}
-                        placeholder="不限"
+                        placeholder={t('hooks.maxConcurrentPlaceholder')}
                       />
                     </label>
                     <label className="dh-field">
@@ -1044,7 +1064,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
             ))}
             <div className="dh-buttons">
               <button type="button" className="dh-button" onClick={() => setDraftHooks((list) => [...list, { ...NEW_HOOK }])}>
-                + 新增 hook
+                {t('hooks.add')}
               </button>
             </div>
             <div className="dh-buttons">
@@ -1054,7 +1074,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                 disabled={saveBusy}
                 onClick={() => void saveHooks()}
               >
-                {saveBusy ? '保存中…' : '保存到 cordis.patch.yml'}
+                {saveBusy ? t('hooks.saving') : t('hooks.save')}
               </button>
             </div>
             {saveMessage !== null && (
@@ -1066,12 +1086,12 @@ export function HooksSettingsCard(_props: object): ReactNode {
                 {saveMessage.detail !== undefined && <div className="dh-save-detail">{saveMessage.detail}</div>}
               </div>
             )}
-            <div className="dh-feishu-hint">保存后写回配置文件并自动备份原文件；支持热加载的 profile 无需重启。</div>
+            <div className="dh-feishu-hint">{t('hooks.saveHint')}</div>
           </div>
         ) : status === null ? (
-          <div className="dh-empty">加载中…</div>
+          <div className="dh-empty">{t('hooks.loading')}</div>
         ) : status.hooks.length === 0 ? (
-          <div className="dh-empty">暂无 hook，点「编辑」添加。</div>
+          <div className="dh-empty">{t('hooks.empty')}</div>
         ) : (
           <div className="dh-hook-list">
             {status.hooks.map((hook) => (
@@ -1081,7 +1101,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                     [{hook.index}] {hook.on}
                     {hook.when !== undefined && hook.when !== '' ? ` · ${hook.when}` : ''}
                   </span>
-                  {hook.enabled === false && <span className="dh-badge dh-badge-neutral">已停用</span>}
+                  {hook.enabled === false && <span className="dh-badge dh-badge-neutral">{t('hooks.disabledBadge')}</span>}
                   <span className="dh-hook-action" title={hook.run ?? `notify:${hook.notify?.channel}`}>
                     {hook.run !== undefined && hook.run !== ''
                       ? `run: ${hook.run}`
@@ -1094,7 +1114,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                       .map(([field, pattern]) =>
                         /^([<>]=?|=)\s*-?\d/.test(pattern) ? `${field} ${pattern}` : `${field} =~ /${pattern}/`,
                       )
-                      .join('，')}
+                      .join(t('hooks.matchSeparator'))}
                   </div>
                 )}
                 <div className="dh-hook-meta">
@@ -1103,20 +1123,20 @@ export function HooksSettingsCard(_props: object): ReactNode {
                     className="dh-button dh-button-small"
                     onClick={() => void copyHookYaml(hook, hook.index)}
                   >
-                    {copiedIndex === hook.index ? '已复制 ✓' : '复制 YAML'}
+                    {copiedIndex === hook.index ? t('hooks.copied') : t('hooks.copyYaml')}
                   </button>
                   <button
                     type="button"
                     className="dh-button dh-button-small"
                     onClick={() => openHookHistory(hook.index)}
                   >
-                    历史
+                    {t('hooks.history')}
                   </button>
                   <span className="dh-feishu-hint">
                     timeout {hook.timeoutMs ?? 10000}ms · retries {hook.retries ?? 0}
                     {hook.cwd !== undefined && hook.cwd !== '' ? ` · cwd: ${hook.cwd}` : ''}
-                    {hook.maxConcurrent !== undefined ? ` · 并发≤${hook.maxConcurrent}` : ''}
-                    {hook.debounceMs !== undefined && hook.debounceMs > 0 ? ` · 去抖 ${hook.debounceMs}ms` : ''}
+                    {hook.maxConcurrent !== undefined ? t('hooks.metaConcurrency', { count: hook.maxConcurrent }) : ''}
+                    {hook.debounceMs !== undefined && hook.debounceMs > 0 ? t('hooks.metaDebounce', { ms: hook.debounceMs }) : ''}
                   </span>
                 </div>
               </div>
@@ -1126,52 +1146,52 @@ export function HooksSettingsCard(_props: object): ReactNode {
       </section>
 
       <section className="dh-section">
-        <h3 className="dh-section-title">飞书通知</h3>
+        <h3 className="dh-section-title">{t('feishu.title')}</h3>
         <div className="dh-feishu">
           {feishuRefreshError && (
             <div className="dh-error-banner" role="alert">
-              飞书状态刷新失败{feishu !== null ? '，当前显示的是上次成功的数据' : ''}。
+              {feishu !== null ? t('feishu.refreshFailedStale') : t('feishu.refreshFailed')}
               <button type="button" className="dh-button dh-error-retry" onClick={() => void refresh()}>
-                重试
+                {t('common.retry')}
               </button>
             </div>
           )}
           {feishu === null ? (
-            feishuRefreshError ? null : <div className="dh-empty">正在读取飞书连接状态…</div>
+            feishuRefreshError ? null : <div className="dh-empty">{t('feishu.loading')}</div>
           ) : pending ? (
             <div className="dh-feishu-qr">
               {feishu.setup?.qrDataUrl !== undefined && feishu.setup?.qrDataUrl !== '' ? (
-                <img className="dh-feishu-qr-img" src={feishu.setup.qrDataUrl} alt="飞书扫码授权二维码" />
+                <img className="dh-feishu-qr-img" src={feishu.setup.qrDataUrl} alt={t('feishu.qrAlt')} />
               ) : (
                 <a className="dh-feishu-link" href={feishu.setup?.qrUrl} target="_blank" rel="noreferrer">
-                  在浏览器中打开飞书授权链接
+                  {t('feishu.openAuthLink')}
                 </a>
               )}
               <div className="dh-feishu-line">
-                请用飞书扫码{countdown !== null && countdown > 0 ? `（${countdown}s 内有效）` : ''}
+                {t('feishu.scanPrompt')}
+                {countdown !== null && countdown > 0 ? t('feishu.scanValid', { seconds: countdown }) : ''}
               </div>
               <div className="dh-buttons">
                 <button type="button" className="dh-button" disabled={feishuBusy} onClick={() => void cancelFeishu()}>
-                  取消
+                  {t('common.cancel')}
                 </button>
               </div>
             </div>
           ) : feishu.configured && !reconnecting ? (
             <div className="dh-feishu-status">
               <div className="dh-feishu-line dh-feishu-ok">
-                ✅ 已连接 · 应用 {feishu.appId ?? '?'}
+                {t('feishu.connected', { appId: feishu.appId ?? '?' })}
                 {feishu.targetKind !== null && feishu.target !== null
-                  ? `（接收者 ${feishu.targetKind}: ${feishu.target}）`
+                  ? t('feishu.receiverSuffix', { kind: feishu.targetKind, target: feishu.target })
                   : ''}
               </div>
               {status !== null && feishuHookCount === 0 && (
                 <div className="dh-feishu-warn">
                   <div>
-                    飞书已连接，但当前 profile（{runningProfile !== '' ? runningProfile : '未知'}）里没有 hook 走飞书渠道，
-                    会话结束不会推送。
-                    {status.hookCount > 0
-                      ? '可在「当前 hooks」里把通知渠道改成 feishu，或直接改 cordis.patch.yml。'
-                      : ''}
+                    {t('feishu.noHooksWarning', {
+                      profile: runningProfile !== '' ? runningProfile : t('feishu.unknownProfile'),
+                    })}
+                    {status.hookCount > 0 ? t('feishu.noHooksHint') : ''}
                   </div>
                   <button
                     type="button"
@@ -1179,13 +1199,13 @@ export function HooksSettingsCard(_props: object): ReactNode {
                     disabled={feishuBusy}
                     onClick={() => void writeFeishuHooks()}
                   >
-                    补齐常用 5 条飞书 hook
+                    {t('feishu.addDefaultHooks')}
                   </button>
                 </div>
               )}
               <div className="dh-feishu-row">
                 <label className="dh-field dh-field-narrow">
-                  <span className="dh-field-label">卡片截断长度（50–5000 字符）</span>
+                  <span className="dh-field-label">{t('feishu.truncateLabel')}</span>
                   <input
                     className="dh-input"
                     type="number"
@@ -1196,24 +1216,24 @@ export function HooksSettingsCard(_props: object): ReactNode {
                   />
                 </label>
                 <button type="button" className="dh-button" disabled={feishuBusy} onClick={() => void saveTruncate()}>
-                  保存
+                  {t('feishu.save')}
                 </button>
               </div>
               {feishu.preview !== undefined && feishu.preview !== '' && (
-                <div className="dh-feishu-preview" title="按当前截断长度生成的卡片正文预览">
-                  卡片预览：{feishu.preview}
+                <div className="dh-feishu-preview" title={t('feishu.previewTitle')}>
+                  {t('feishu.previewLabel', { preview: feishu.preview })}
                 </div>
               )}
               {disconnectOpen ? (
                 <div className="dh-feishu-warn">
-                  <div>确定断开飞书连接？将删除本机凭据文件。</div>
+                  <div>{t('feishu.disconnectConfirm')}</div>
                   <label className="dh-check">
                     <input
                       type="checkbox"
                       checked={disconnectRemoveHooks}
                       onChange={(e) => setDisconnectRemoveHooks(e.target.checked)}
                     />
-                    同时从 cordis.patch.yml 移除飞书通知 hooks（推荐）
+                    {t('feishu.disconnectRemoveHooks')}
                   </label>
                   <div className="dh-buttons">
                     <button
@@ -1222,10 +1242,10 @@ export function HooksSettingsCard(_props: object): ReactNode {
                       disabled={feishuBusy}
                       onClick={() => void disconnectFeishu()}
                     >
-                      {feishuBusy ? '断开中…' : '确认断开'}
+                      {feishuBusy ? t('feishu.disconnecting') : t('feishu.confirmDisconnect')}
                     </button>
                     <button type="button" className="dh-button" onClick={() => setDisconnectOpen(false)}>
-                      取消
+                      {t('common.cancel')}
                     </button>
                   </div>
                 </div>
@@ -1237,13 +1257,13 @@ export function HooksSettingsCard(_props: object): ReactNode {
                     disabled={feishuBusy}
                     onClick={() => void sendTestCard()}
                   >
-                    {feishuBusy ? '处理中…' : '发送测试卡片'}
+                    {feishuBusy ? t('feishu.processing') : t('feishu.sendTestCard')}
                   </button>
                   <button type="button" className="dh-button" onClick={() => setReconnecting(true)}>
-                    重新连接
+                    {t('feishu.reconnect')}
                   </button>
                   <button type="button" className="dh-button dh-button-danger" onClick={() => setDisconnectOpen(true)}>
-                    断开连接
+                    {t('feishu.disconnect')}
                   </button>
                 </div>
               )}
@@ -1257,12 +1277,12 @@ export function HooksSettingsCard(_props: object): ReactNode {
                   {feishuError}
                 </div>
               )}
-              <div className="dh-feishu-hint">截断长度即时生效；重新扫码会覆盖现有应用凭据与本 profile 的飞书 hooks。</div>
+              <div className="dh-feishu-hint">{t('feishu.hintTruncateReconnect')}</div>
             </div>
           ) : feishu.setup?.status === 'failed' ? (
             <div className="dh-feishu-status">
               <div className="dh-feishu-error" role="alert">
-                连接失败：{feishu.setup.error ?? '未知错误'}
+                {t('feishu.connectFailed', { error: feishu.setup.error ?? t('feishu.unknownError') })}
               </div>
               <div className="dh-buttons">
                 <button
@@ -1271,7 +1291,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                   disabled={feishuBusy}
                   onClick={() => void connectFeishu()}
                 >
-                  {feishuBusy ? '启动中…' : '重试'}
+                  {feishuBusy ? t('feishu.starting') : t('common.retry')}
                 </button>
               </div>
             </div>
@@ -1279,7 +1299,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
             <div className="dh-feishu-form">
               <div className="dh-test-row">
                 <label className="dh-field dh-field-narrow">
-                  <span className="dh-field-label">卡片截断长度（50–5000）</span>
+                  <span className="dh-field-label">{t('feishu.truncateLabelShort')}</span>
                   <input
                     className="dh-input"
                     type="number"
@@ -1297,11 +1317,11 @@ export function HooksSettingsCard(_props: object): ReactNode {
                   disabled={feishuBusy}
                   onClick={() => void connectFeishu()}
                 >
-                  {feishuBusy ? '启动扫码…' : '扫码连接飞书'}
+                  {feishuBusy ? t('feishu.startingScan') : t('feishu.scanConnect')}
                 </button>
                 {reconnecting && (
                   <button type="button" className="dh-button" onClick={() => setReconnecting(false)}>
-                    返回
+                    {t('feishu.back')}
                   </button>
                 )}
               </div>
@@ -1311,8 +1331,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                 </div>
               )}
               <div className="dh-feishu-hint">
-                将创建名为「DSH 通知机器人」的飞书应用（仅 im:message:send_as_bot 权限），扫码者本人接收通知卡片；配置写入
-                ~/.dsh/profiles/&lt;profile&gt;/cordis.patch.yml（支持热加载的 profile 立即生效）。
+                {t('feishu.formHint')}
               </div>
             </div>
           )}
@@ -1329,21 +1348,21 @@ export function HooksSettingsCard(_props: object): ReactNode {
 
       <section className="dh-section">
         <div className="dh-section-head">
-          <h3 className="dh-section-title">手动测试</h3>
+          <h3 className="dh-section-title">{t('test.title')}</h3>
           <button
             type="button"
             className="dh-button dh-toggle"
             aria-expanded={testOpen}
             onClick={() => setTestOpen(!testOpen)}
           >
-            {testOpen ? '收起 ▲' : '展开 ▼'}
+            {testOpen ? t('actions.collapse') : t('actions.expand')}
           </button>
         </div>
         {testOpen && (
           <div className="dh-test-form">
             <div className="dh-test-row">
               <label className="dh-field">
-                <span className="dh-field-label">事件</span>
+                <span className="dh-field-label">{t('hooks.eventLabel')}</span>
                 <select className="dh-select" value={event} onChange={(e) => setEvent(e.target.value)}>
                   {EVENTS.map((name) => (
                     <option key={name} value={name}>
@@ -1371,7 +1390,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
               )}
               {(event === 'tool/call' || event === 'tool/result') && (
                 <label className="dh-field">
-                  <span className="dh-field-label">tool（可选）</span>
+                  <span className="dh-field-label">{t('test.toolLabel')}</span>
                   <input
                     className="dh-input"
                     value={tool}
@@ -1382,14 +1401,14 @@ export function HooksSettingsCard(_props: object): ReactNode {
               )}
             </div>
             <details className="dh-advanced">
-              <summary>模拟数字字段（可选）</summary>
+              <summary>{t('test.mockSummary')}</summary>
               <div className="dh-test-row">
                 {(
                   [
                     ['runningSubagents', 'runningSubagents', '0'],
                     ['durationMs', 'durationMs', '1200'],
-                    ['usageInputTokens', 'usage 输入', '120000'],
-                    ['usageOutputTokens', 'usage 输出', '45000'],
+                    ['usageInputTokens', t('test.mockUsageInput'), '120000'],
+                    ['usageOutputTokens', t('test.mockUsageOutput'), '45000'],
                   ] as const
                 ).map(([key, label, placeholder]) => (
                   <label className="dh-field" key={key}>
@@ -1407,7 +1426,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
             </details>
             <div className="dh-buttons">
               <button type="button" className="dh-button" disabled={testBusy} onClick={() => void runTest(false)}>
-                {testBusy ? '模拟中…' : '模拟（看匹配）'}
+                {testBusy ? t('test.simulating') : t('test.simulate')}
               </button>
               <button
                 type="button"
@@ -1415,23 +1434,23 @@ export function HooksSettingsCard(_props: object): ReactNode {
                 disabled={testBusy}
                 onClick={() => void runTest(true)}
               >
-                执行（真实触发）
+                {t('test.execute')}
               </button>
             </div>
             {testError !== null && (
               <div className="dh-error-banner" role="alert">
-                测试失败：{testError}
+                {t('test.failed', { error: testError })}
               </div>
             )}
             {testResult !== null && (
               <div className="dh-test-results" role="status">
                 <div className="dh-test-line">
-                  {testResult.event}：{testResult.matched}/{testResult.total} 个 hook 触发
-                  {testResult.executed ? '（已执行）' : ''}
+                  {t('test.summary', { event: testResult.event, matched: testResult.matched, total: testResult.total })}
+                  {testResult.executed ? t('test.executedSuffix') : ''}
                 </div>
                 {testResult.fields !== undefined && Object.keys(testResult.fields).length > 0 && (
                   <div className="dh-feishu-hint">
-                    模拟上下文：
+                    {t('test.simulatedFields')}
                     {Object.entries(testResult.fields)
                       .map(([key, value]) => `${key}=${value}`)
                       .join(' · ')}
@@ -1454,21 +1473,21 @@ export function HooksSettingsCard(_props: object): ReactNode {
 
       <section className="dh-section">
         <div className="dh-section-head">
-          <h3 className="dh-section-title">通知渠道测试</h3>
+          <h3 className="dh-section-title">{t('notify.title')}</h3>
           <button
             type="button"
             className="dh-button dh-toggle"
             aria-expanded={notifyTestOpen}
             onClick={() => setNotifyTestOpen(!notifyTestOpen)}
           >
-            {notifyTestOpen ? '收起 ▲' : '展开 ▼'}
+            {notifyTestOpen ? t('actions.collapse') : t('actions.expand')}
           </button>
         </div>
         {notifyTestOpen && (
           <div className="dh-test-form">
             <div className="dh-test-row">
               <label className="dh-field">
-                <span className="dh-field-label">渠道</span>
+                <span className="dh-field-label">{t('notify.channelLabel')}</span>
                 <select
                   className="dh-select"
                   value={notifyChannel}
@@ -1477,14 +1496,14 @@ export function HooksSettingsCard(_props: object): ReactNode {
                     setNotifyChannelPinned(true)
                   }}
                 >
-                  <option value="webhook">webhook（HTTP JSON）</option>
-                  <option value="desktop">desktop（系统通知）</option>
-                  {feishu?.configured === true && <option value="feishu">feishu（飞书卡片）</option>}
+                  <option value="webhook">{t('notify.channelWebhook')}</option>
+                  <option value="desktop">{t('notify.channelDesktop')}</option>
+                  {feishu?.configured === true && <option value="feishu">{t('notify.channelFeishu')}</option>}
                 </select>
               </label>
               {notifyChannel === 'webhook' && (
                 <label className="dh-field">
-                  <span className="dh-field-label">URL（留空用 DSH_HOOKS_WEBHOOK_URL）</span>
+                  <span className="dh-field-label">{t('hooks.urlLabel')}</span>
                   <input
                     className="dh-input"
                     value={notifyUrl}
@@ -1497,11 +1516,11 @@ export function HooksSettingsCard(_props: object): ReactNode {
             {notifyChannel === 'webhook' && (
               <label className="dh-check">
                 <input type="checkbox" checked={notifySlack} onChange={(e) => setNotifySlack(e.target.checked)} />
-                Slack 风格单行摘要
+                {t('notify.slackStyle')}
               </label>
             )}
             {notifyChannel === 'feishu' && (
-              <div className="dh-feishu-hint">使用「飞书通知」里连接的凭据发送卡片；未连接时这里会报错。</div>
+              <div className="dh-feishu-hint">{t('notify.feishuHint')}</div>
             )}
             <div className="dh-buttons">
               <button
@@ -1510,7 +1529,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                 disabled={notifyBusy}
                 onClick={() => void sendNotifyTest()}
               >
-                {notifyBusy ? '发送中…' : '发送测试通知'}
+                {notifyBusy ? t('notify.sending') : t('notify.send')}
               </button>
             </div>
             {notifyResult !== null && (
@@ -1519,7 +1538,10 @@ export function HooksSettingsCard(_props: object): ReactNode {
                   {notifyResult.text}
                 </div>
                 {notifyResult.ok && notifyResult.preview !== undefined && (
-                  <div className="dh-feishu-hint">发送内容：{notifyResult.preview}</div>
+                  <div className="dh-feishu-hint">
+                    {t('notify.preview')}
+                    {notifyResult.preview}
+                  </div>
                 )}
               </div>
             )}
@@ -1530,7 +1552,8 @@ export function HooksSettingsCard(_props: object): ReactNode {
       <section className="dh-section" id="dsh-hooks-history">
         <div className="dh-section-head">
           <h3 className="dh-section-title">
-            执行历史{status !== null ? ` · 共 ${status.historyCount} 条` : ''}
+            {t('history.title')}
+            {status !== null ? t('history.titleTotal', { count: status.historyCount }) : ''}
           </h3>
           <button
             type="button"
@@ -1538,19 +1561,19 @@ export function HooksSettingsCard(_props: object): ReactNode {
             onClick={() => setHistoryOpen(!historyOpen)}
             aria-expanded={historyOpen}
           >
-            {historyOpen ? '收起 ▲' : '展开 ▼'}
+            {historyOpen ? t('actions.collapse') : t('actions.expand')}
           </button>
         </div>
         {historyOpen && (
           <div className="dh-test-row dh-history-filters">
             <label className="dh-field">
-              <span className="dh-field-label">事件</span>
+              <span className="dh-field-label">{t('hooks.eventLabel')}</span>
               <select
                 className="dh-select"
                 value={historyFilter.event ?? ''}
                 onChange={(e) => setHistoryFilter({ event: e.target.value })}
               >
-                <option value="">全部</option>
+                <option value="">{t('history.all')}</option>
                 {EVENTS.map((name) => (
                   <option key={name} value={name}>
                     {name}
@@ -1559,27 +1582,27 @@ export function HooksSettingsCard(_props: object): ReactNode {
               </select>
             </label>
             <label className="dh-field">
-              <span className="dh-field-label">结果</span>
+              <span className="dh-field-label">{t('history.outcomeLabel')}</span>
               <select
                 className="dh-select"
                 value={historyFilter.outcome ?? ''}
                 onChange={(e) => setHistoryFilter({ outcome: e.target.value })}
               >
-                <option value="">全部</option>
+                <option value="">{t('history.all')}</option>
                 {HISTORY_OUTCOMES.map((name) => (
                   <option key={name} value={name}>
-                    {outcomeLabel(name)}
+                    {outcomeLabel(name, t)}
                   </option>
                 ))}
               </select>
             </label>
             <label className="dh-field">
-              <span className="dh-field-label">会话（可选）</span>
+              <span className="dh-field-label">{t('history.sessionLabel')}</span>
               <input
                 className="dh-input"
                 value={historyFilter.session ?? ''}
                 onChange={(e) => setHistoryFilter({ session: e.target.value })}
-                placeholder="id 或名称片段"
+                placeholder={t('history.sessionPlaceholder')}
               />
             </label>
             <label className="dh-check">
@@ -1588,14 +1611,14 @@ export function HooksSettingsCard(_props: object): ReactNode {
                 checked={historyFilter.failed === true}
                 onChange={(e) => setHistoryFilter({ failed: e.target.checked })}
               />
-              只看失败
+              {t('history.onlyFailed')}
             </label>
             {historyFilter.hookIndex !== undefined && (
               <span className="dh-filter-chip">
                 hook #{historyFilter.hookIndex}
                 <button
                   type="button"
-                  aria-label="清除 hook 过滤"
+                  aria-label={t('history.clearHookFilterAria')}
                   onClick={() => setHistoryFilter({ hookIndex: undefined })}
                 >
                   ×
@@ -1609,7 +1632,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                 disabled={!historyFiltered}
                 onClick={() => setHistoryFilter({ event: '', outcome: '', session: '', failed: false, hookIndex: undefined })}
               >
-                清空过滤
+                {t('history.clearFilters')}
               </button>
               <button
                 type="button"
@@ -1617,32 +1640,32 @@ export function HooksSettingsCard(_props: object): ReactNode {
                 disabled={(visibleHistory ?? []).length === 0}
                 onClick={exportHistory}
               >
-                导出 JSONL
+                {t('history.exportJsonl')}
               </button>
             </div>
           </div>
         )}
         {historyOpen && historyError && (
           <div className="dh-error-banner" role="alert">
-            历史刷新失败{history !== null ? '，显示的是上次成功的数据' : ''}。
+            {history !== null ? t('history.refreshFailedStale') : t('history.refreshFailed')}
             <button type="button" className="dh-button dh-error-retry" onClick={() => void refresh()}>
-              重试
+              {t('common.retry')}
             </button>
           </div>
         )}
         {historyOpen && history !== null && history.length > 0 && (
           <div className="dh-history-count">
-            显示 {visibleHistory?.length ?? 0} / 最近 {history.length} 条（最多 200 条）
-            {historyFiltered ? ' · 已过滤' : ''}
+            {t('history.count', { shown: visibleHistory?.length ?? 0, total: history.length })}
+            {historyFiltered ? t('history.filteredSuffix') : ''}
           </div>
         )}
         {historyOpen &&
           (history === null ? (
-            historyError ? null : <div className="dh-empty">加载中…</div>
+            historyError ? null : <div className="dh-empty">{t('hooks.loading')}</div>
           ) : history.length === 0 ? (
-            <div className="dh-empty">暂无记录</div>
+            <div className="dh-empty">{t('history.empty')}</div>
           ) : (visibleHistory ?? []).length === 0 ? (
-            <div className="dh-empty">没有符合过滤条件的记录</div>
+            <div className="dh-empty">{t('history.noMatches')}</div>
           ) : (
             <div className="dh-timeline">
               {[...(visibleHistory ?? [])].reverse().map((record, index) => (
@@ -1653,7 +1676,7 @@ export function HooksSettingsCard(_props: object): ReactNode {
                       {record.hookIndex !== undefined && <span className="dh-record-hook">#{record.hookIndex}</span>}
                       <span className="dh-record-event">{record.event}</span>
                       <span className={`dh-outcome ${outcomeClass(record.outcome)}`}>
-                        {outcomeLabel(record.outcome)}
+                        {outcomeLabel(record.outcome, t)}
                       </span>
                     </div>
                     <div className="dh-record-command" title={record.command}>
@@ -1663,13 +1686,15 @@ export function HooksSettingsCard(_props: object): ReactNode {
                       {record.sessionName !== undefined && record.sessionName !== '' && (
                         <span className="dh-record-session">{record.sessionName}</span>
                       )}
-                      {record.durationMs !== undefined && <span>耗时 {formatDuration(record.durationMs)}</span>}
-                      {record.exitCode !== undefined && <span>退出码 {record.exitCode}</span>}
+                      {record.durationMs !== undefined && (
+                        <span>{t('history.duration', { duration: formatDuration(record.durationMs) })}</span>
+                      )}
+                      {record.exitCode !== undefined && <span>{t('history.exitCode', { code: record.exitCode })}</span>}
                     </div>
                     {record.error !== undefined && record.error !== '' && (
                       record.error.length > 120 ? (
                         <details className="dh-record-error-details">
-                          <summary>查看错误详情（{record.error.length} 字符）</summary>
+                          <summary>{t('history.errorDetails', { count: record.error.length })}</summary>
                           <div className="dh-record-error">{record.error}</div>
                         </details>
                       ) : (
