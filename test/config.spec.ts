@@ -12,6 +12,15 @@ describe('Config schema', () => {
     expect(result.hooks).toEqual([])
   })
 
+  it('defaults guidance to enabled and accepts boolean/string values', () => {
+    expect(Config({}).guidance).toBe(true)
+    expect(Config({ guidance: true }).guidance).toBe(true)
+    expect(Config({ guidance: false }).guidance).toBe(false)
+    expect(Config({ guidance: 'zh' }).guidance).toBe('zh')
+    expect(Config({ guidance: 'en' }).guidance).toBe('en')
+    expect(Config({ guidance: 'Custom guidance text.' }).guidance).toBe('Custom guidance text.')
+  })
+
   it('accepts a well-formed hook', () => {
     const result = Config({
       hooks: [{ on: 'turn/end', when: 'completed', run: 'echo hi', timeoutMs: 500 }],

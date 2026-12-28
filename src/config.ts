@@ -156,6 +156,14 @@ export interface Config {
   hooks?: HookSpec[]
   history?: HistoryConfig | null
   /**
+   * Model-facing system-prompt guidance (web profile only: installed when the
+   * shared `systemPrompt` service exists). `undefined` / `true` / `'zh'` uses
+   * the built-in Chinese text; `'en'` the built-in English text; `false` (or a
+   * blank string) disables the section; any other non-empty string is used
+   * verbatim as custom guidance. Defaults to the built-in Chinese text.
+   */
+  guidance?: boolean | string
+  /**
    * Consecutive failure count (spawn-failed / exit-nonzero / timeout /
    * send-failed; one logical run counts once, internal retries included)
    * that emits the synthetic `hook/failed` event. Defaults to 3; values
@@ -243,6 +251,11 @@ export const Config: {
   ])
     .default(null)
     .description('hook 执行历史：内存环形缓冲 + 可选 JSONL 持久化日志（供 UI/调试使用，严格 best-effort）'),
+  guidance: Schema.union([Schema.boolean(), Schema.string()])
+    .default(true)
+    .description(
+      '注入系统提示的模型协作指引：缺省 / true / "zh" 用内置中文；"en" 用内置英文；false 或空字符串关闭（不注册 section）；其他非空字符串作为自定义指引原样注入',
+    ),
   failedAlertThreshold: Schema.natural()
     .default(3)
     .description('同一 hook 连续失败达到该次数时发射 hook/failed 合成事件（spawn-failed/exit-nonzero/timeout/send-failed 计失败；一次逻辑执行的最终结果计一次，内部重试不另计；成功清零，触发后去抖）'),
