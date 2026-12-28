@@ -56,6 +56,13 @@ export interface HookSpec {
      */
     match?: Record<string, RegExp | NumericMatch>;
     /**
+     * Optional project scope: the hook only runs when the session working
+     * directory matches one of these absolute path globs (`~/...` allowed). A
+     * plain directory path also matches its descendants. Omit to apply to every
+     * project; an invalid or empty list fails config validation loudly.
+     */
+    projects?: string[];
+    /**
      * Command to spawn through the platform shell. Exactly one of `run` and
      * `notify` must be declared.
      */
@@ -115,6 +122,13 @@ export interface HistoryConfig {
 export interface Config {
     hooks?: HookSpec[];
     history?: HistoryConfig | null;
+    /**
+     * Explicit trust list of project-root path globs. Only sessions whose cwd
+     * matches one of these patterns load `<cwd>/.dsh/hooks.yml`. Empty (default)
+     * means no project config file is loaded: opening an untrusted repository
+     * must never execute commands.
+     */
+    projectHooks?: string[];
     /**
      * Model-facing system-prompt guidance (web profile only: installed when the
      * shared `systemPrompt` service exists). `undefined` / `true` / `'zh'` uses

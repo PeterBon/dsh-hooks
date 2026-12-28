@@ -56,7 +56,7 @@ export type MockNumericField = (typeof MOCK_NUMERIC_FIELDS)[number];
  * Documented string context fields a simulated event may override (e.g. to
  * exercise `match: { parentSessionId: '^…' }` or a non-default `source`).
  */
-export declare const MOCK_STRING_FIELDS: readonly ['parentSessionId', 'agentPreset', 'source'];
+export declare const MOCK_STRING_FIELDS: readonly ['parentSessionId', 'agentPreset', 'source', 'cwd'];
 export type MockStringField = (typeof MOCK_STRING_FIELDS)[number];
 /**
  * Documented boolean context fields a simulated event may override. The CLI
@@ -65,7 +65,7 @@ export type MockStringField = (typeof MOCK_STRING_FIELDS)[number];
 export declare const MOCK_BOOLEAN_FIELDS: readonly ['subagent'];
 export type MockBooleanField = (typeof MOCK_BOOLEAN_FIELDS)[number];
 /** Every context field `applyMockFields` accepts (numeric, string, boolean). */
-export declare const MOCK_OVERRIDE_FIELDS: readonly ["turn", "step", "delegationDepth", "sessionCreatedAt", "durationMs", "toolDurationMs", "runningSubagents", "totalSubagents", "treeDurationMs", "usageTurns", "usageSessions", "usageInputTokens", "usageOutputTokens", "usageCacheReadTokens", "usageCacheWriteTokens", "usageReasoningTokens", "parentSessionId", "agentPreset", "source", "subagent"];
+export declare const MOCK_OVERRIDE_FIELDS: readonly ["turn", "step", "delegationDepth", "sessionCreatedAt", "durationMs", "toolDurationMs", "runningSubagents", "totalSubagents", "treeDurationMs", "usageTurns", "usageSessions", "usageInputTokens", "usageOutputTokens", "usageCacheReadTokens", "usageCacheWriteTokens", "usageReasoningTokens", "parentSessionId", "agentPreset", "source", "cwd", "subagent"];
 export type MockOverrideField = (typeof MOCK_OVERRIDE_FIELDS)[number];
 export interface MockFieldsResult {
     ctx: HookContext;
@@ -102,7 +102,7 @@ export interface DryRunOptions {
     reason?: TurnEndReasonKind;
     tool?: string;
     sessionName?: string;
-    /** Explicit numeric context overrides (see {@link MOCK_NUMERIC_FIELDS}). */
+    /** Explicit context overrides (numeric/string/boolean; see MOCK_OVERRIDE_FIELDS). */
     fields?: Record<string, unknown>;
     /** Actually run the matching hooks (real side effects!). */
     execute?: boolean;

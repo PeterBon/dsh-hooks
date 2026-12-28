@@ -664,10 +664,16 @@ export function usageDailyContext(origin: HookContext, totals: DailyUsageTotals)
   }
 }
 
+function agentCwd(agent: AgentLike): string | undefined {
+  const cwd = agent.session?.header?.cwd
+  return typeof cwd === 'string' ? cwd : undefined
+}
+
 export function agentCreatedContext(agent: AgentLike): HookContext {
   return {
     event: 'agent/created',
     sessionId: String(agent.id),
+    cwd: agentCwd(agent),
     timestamp: new Date().toISOString(),
   }
 }
@@ -676,6 +682,7 @@ export function agentDisposedContext(agent: AgentLike): HookContext {
   return {
     event: 'agent/disposed',
     sessionId: String(agent.id),
+    cwd: agentCwd(agent),
     timestamp: new Date().toISOString(),
   }
 }
@@ -684,6 +691,7 @@ export function agentErrorContext(agent: AgentLike, turn: number | undefined, er
   return {
     event: 'agent/error',
     sessionId: String(agent.id),
+    cwd: agentCwd(agent),
     turn,
     error: errorText(error),
     timestamp: new Date().toISOString(),
@@ -694,6 +702,7 @@ export function agentStatusContext(agent: AgentLike, status: unknown): HookConte
   return {
     event: 'agent/status',
     sessionId: String(agent.id),
+    cwd: agentCwd(agent),
     status: statusText(status),
     timestamp: new Date().toISOString(),
   }

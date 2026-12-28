@@ -3,6 +3,7 @@ export interface HookWireSpec {
     on: string;
     when?: string;
     match?: Record<string, string>;
+    projects?: string[];
     run?: string;
     notify?: {
         channel: 'webhook' | 'desktop' | 'feishu';

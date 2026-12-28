@@ -30,6 +30,8 @@ import { createHistorySink, type HistorySink, type HookRunRecord } from './histo
 import { createFeishuSetupManager } from './feishu-session.js'
 import { registerHookRoutes, type WebServerLike } from './server.js'
 import { detectRunningProfile } from './profile-path.js'
+import { compileHookProjectMatchers } from './project-scope.js'
+import { createProjectHooksLoader } from './project-hooks.js'
 
 export const name = 'dsh-hooks'
 
@@ -150,11 +152,11 @@ export { createHistorySink } from './history.js'
  * exists (web profile). Tells agents the plugin exists and how to cooperate.
  */
 export const DSH_HOOKS_GUIDANCE =
-  '本机已安装 dsh-hooks 插件（DeepSeek Harness 配置驱动生命周期 hooks）：可在 profile 的 cordis.patch.yml 声明「事件 → 命令/通知」的 hook（turn/start、turn/end、tree/settled、step/end、tool/call、tool/result、user/message、approval/asked、approval/decided、session/title、session/created、session/disposed、agent/created、agent/disposed、agent/error、agent/status、hook/failed、usage/daily 共 18 类事件），支持 when 原因过滤、match 字段正则/数值比较过滤（如 \'>10000\'）、stdin JSON 输入、opt-in 重试、执行选项（enabled 停用 / cwd 工作目录 / maxConcurrent + debounceMs 防高频风暴）、内置 webhook/desktop/feishu 通知渠道；执行历史记录于 ~/.dsh/dsh-hooks/history.jsonl，`dsh-hooks tail` 可实时跟踪、`dsh-hooks dry-run <event>` 可模拟事件（含 runningSubagents/usage 等数值字段）验证配置。用户提到「hooks / 钩子 / 生命周期 / 通知配置」时即指本插件，请据此协作。'
+  '本机已安装 dsh-hooks 插件（DeepSeek Harness 配置驱动生命周期 hooks）：可在 profile 的 cordis.patch.yml 声明「事件 → 命令/通知」的 hook（turn/start、turn/end、tree/settled、step/end、tool/call、tool/result、user/message、approval/asked、approval/decided、session/title、session/created、session/disposed、agent/created、agent/disposed、agent/error、agent/status、hook/failed、usage/daily 共 18 类事件），支持 when 原因过滤、match 字段正则/数值比较过滤（如 \'>10000\'）、projects 项目路径作用域（绝对路径 glob）、受信任项目级 .dsh/hooks.yml（profile 的 projectHooks 显式授权）、stdin JSON 输入、opt-in 重试、执行选项（enabled 停用 / cwd 工作目录 / maxConcurrent + debounceMs 防高频风暴）、内置 webhook/desktop/feishu 通知渠道；执行历史记录于 ~/.dsh/dsh-hooks/history.jsonl，`dsh-hooks tail` 可实时跟踪、`dsh-hooks dry-run <event>` 可模拟事件（含 runningSubagents/usage 等数值字段、cwd）验证配置。用户提到「hooks / 钩子 / 生命周期 / 通知配置」时即指本插件，请据此协作。'
 
 /** Built-in English counterpart of {@link DSH_HOOKS_GUIDANCE}. */
 export const DSH_HOOKS_GUIDANCE_EN =
-  'The dsh-hooks plugin is installed on this machine (DeepSeek Harness config-driven lifecycle hooks): hooks are declared in the profile\'s cordis.patch.yml as event -> command/notification (18 events: turn/start, turn/end, tree/settled, step/end, tool/call, tool/result, user/message, approval/asked, approval/decided, session/title, session/created, session/disposed, agent/created, agent/disposed, agent/error, agent/status, hook/failed, usage/daily), supporting `when` reason filters, `match` field regex/numeric comparison filters (e.g. \'>10000\'), stdin JSON input, opt-in retries, execution options (enabled to disable / cwd working directory / maxConcurrent + debounceMs against high-frequency storms), and built-in webhook/desktop/feishu notification channels. Execution history is recorded in ~/.dsh/dsh-hooks/history.jsonl; `dsh-hooks tail` follows it live and `dsh-hooks dry-run <event>` simulates events (including numeric fields such as runningSubagents and usage) to validate configuration. When the user mentions "hooks", lifecycle hooks, or notification configuration, they mean this plugin — cooperate accordingly.'
+  'The dsh-hooks plugin is installed on this machine (DeepSeek Harness config-driven lifecycle hooks): hooks are declared in the profile\'s cordis.patch.yml as event -> command/notification (18 events: turn/start, turn/end, tree/settled, step/end, tool/call, tool/result, user/message, approval/asked, approval/decided, session/title, session/created, session/disposed, agent/created, agent/disposed, agent/error, agent/status, hook/failed, usage/daily), supporting `when` reason filters, `match` field regex/numeric comparison filters (e.g. \'>10000\'), `projects` path-scope globs, trusted project-level .dsh/hooks.yml files (explicitly allowlisted via the profile\'s projectHooks), stdin JSON input, opt-in retries, execution options (enabled to disable / cwd working directory / maxConcurrent + debounceMs against high-frequency storms), and built-in webhook/desktop/feishu notification channels. Execution history is recorded in ~/.dsh/dsh-hooks/history.jsonl; `dsh-hooks tail` follows it live and `dsh-hooks dry-run <event>` simulates events (including numeric fields such as runningSubagents and usage, and cwd) to validate configuration. When the user mentions "hooks", lifecycle hooks, or notification configuration, they mean this plugin — cooperate accordingly.'
 
 /** Built-in guidance texts selectable through `config.guidance`. */
 export const DSH_HOOKS_GUIDANCE_TEXTS = { zh: DSH_HOOKS_GUIDANCE, en: DSH_HOOKS_GUIDANCE_EN } as const
@@ -181,6 +183,14 @@ export function resolveGuidance(guidance: Config['guidance']): string | undefine
 
 export function apply(ctx: Context, config: Config = {}) {
   const hooks: readonly HookSpec[] = config.hooks ?? []
+  // Validate hook-level `projects` globs up front; malformed patterns must fail
+  // loudly instead of silently disabling a hook.
+  const profileProjectMatchers = compileHookProjectMatchers(hooks)
+  const trustedProjectRoots = config.projectHooks ?? []
+  const projectHooksLoader = createProjectHooksLoader({
+    trustedRoots: trustedProjectRoots,
+    warn: (line) => ctx.logger?.warn?.(line),
+  })
   const history: HistorySink = createHistorySink(config.history ?? undefined)
   const runner = createHookRunner((line) => ctx.logger?.info(line), (record) => history.record(record))
   /**
@@ -229,11 +239,23 @@ export function apply(ctx: Context, config: Config = {}) {
 
   // Consecutive failure tracking for the synthetic hook/failed alert: a hook
   // that keeps failing is dead automation, and fire-and-forget dispatch would
-  // otherwise let it rot silently. Counters are keyed by hook index, reset on
-  // success, and the alert fires once per streak (dedup until a success).
+  // otherwise let it rot silently. Counters are keyed by a stable runtime hook
+  // id (profile #N vs project file + local index), reset on success, and the
+  // alert fires once per streak (dedup until a success).
   const failureThreshold = Math.max(1, config.failedAlertThreshold ?? 3)
-  const failures = new Map<number, number>()
-  const alerted = new Set<number>()
+  const failures = new Map<string, number>()
+  const alerted = new Set<string>()
+
+  /** One hook resolved for the current event: profile hook or project-file hook. */
+  interface RuntimeHook {
+    hook: HookSpec
+    /** Stable identity across events (distinguishes projects sharing an index). */
+    id: string
+    /** 1-based index in the merged runtime list, used for history attribution. */
+    index: number
+    /** Whether the hook's own optional `projects` field accepts this cwd. */
+    projectsMatch: (cwd: string | undefined) => boolean
+  }
 
   /** One-line identity of a hook for failure alerts. */
   function hookFailureSummary(hook: HookSpec): string {
@@ -243,12 +265,30 @@ export function apply(ctx: Context, config: Config = {}) {
   }
 
   const runMatching = (ctxValue: HookContext, reasonKind?: TurnEndReasonKind): void => {
-    hooks.forEach((hook, index) => {
+    const project = projectHooksLoader.load(ctxValue.cwd)
+    // Profile hooks first, then the project's hooks in document order.
+    const runtimeHooks: RuntimeHook[] = [
+      ...hooks.map((hook, index) => ({
+        hook,
+        id: `profile:${index}`,
+        index: index + 1,
+        projectsMatch: profileProjectMatchers[index] ?? (() => true),
+      })),
+      ...project.hooks.map((hook, index) => ({
+        hook,
+        id: `project:${project.source ?? ''}:${index}`,
+        index: hooks.length + index + 1,
+        projectsMatch: project.matchers[index] ?? (() => true),
+      })),
+    ]
+    for (const entry of runtimeHooks) {
+      const { hook } = entry
       // enabled: false keeps the declaration but silences dispatch entirely —
       // skipped hooks are never failure-streak candidates.
-      if (hook.enabled === false) return
-      if (!hookMatches(hook, ctxValue.event, reasonKind)) return
-      if (!matchFilters(hook.match, ctxValue)) return
+      if (hook.enabled === false) continue
+      if (!entry.projectsMatch(ctxValue.cwd)) continue
+      if (!hookMatches(hook, ctxValue.event, reasonKind)) continue
+      if (!matchFilters(hook.match, ctxValue)) continue
       const debounceMs = hook.debounceMs ?? 0
       if (debounceMs > 0) {
         // Trailing-edge merge, scoped to one hook AND one session: triggers
@@ -258,23 +298,23 @@ export function apply(ctx: Context, config: Config = {}) {
         // earlier one), which matters for the per-session step/tool events.
         // Dropped triggers stay silent so high-frequency events cannot flood
         // the log/history.
-        const debounceKey = `${index}\u0000${ctxValue.sessionId ?? ''}`
+        const debounceKey = `${entry.id}\u0000${ctxValue.sessionId ?? ''}`
         const pending = debounceTimers.get(debounceKey)
         if (pending !== undefined) {
           pending.ctx = ctxValue
-          return
+          continue
         }
         const timer = setTimeout(() => {
           const armed = debounceTimers.get(debounceKey)
           debounceTimers.delete(debounceKey)
-          if (armed !== undefined) dispatchHook(hook, index, armed.ctx)
+          if (armed !== undefined) dispatchHook(entry, armed.ctx)
         }, debounceMs)
         timer.unref?.()
         debounceTimers.set(debounceKey, { timer, ctx: ctxValue })
-        return
+        continue
       }
-      dispatchHook(hook, index, ctxValue)
-    })
+      dispatchHook(entry, ctxValue)
+    }
   }
 
   /**
@@ -282,28 +322,29 @@ export function apply(ctx: Context, config: Config = {}) {
    * attributed to the hook index so the failure streak sees the full
    * run/notify lifecycle (retries included).
    */
-  const dispatchHook = (hook: HookSpec, index: number, ctxValue: HookContext): void => {
+  const dispatchHook = (entry: RuntimeHook, ctxValue: HookContext): void => {
+    const { hook, id, index } = entry
     const track = (record: Omit<HookRunRecord, 'ts'>): void => {
       // Attribute the record to its hook so the timeline can show `[3]` and a
       // broken hook stays findable even when several share an event.
-      history.record({ ...record, hookIndex: index + 1 })
+      history.record({ ...record, hookIndex: index })
       const failed =
         record.outcome === 'spawn-failed' ||
         record.outcome === 'exit-nonzero' ||
         record.outcome === 'timeout' ||
         record.outcome === 'send-failed'
       if (failed) {
-        const count = (failures.get(index) ?? 0) + 1
-        failures.set(index, count)
-        if (count >= failureThreshold && !alerted.has(index)) {
-          alerted.add(index)
+        const count = (failures.get(id) ?? 0) + 1
+        failures.set(id, count)
+        if (count >= failureThreshold && !alerted.has(id)) {
+          alerted.add(id)
           runMatching(hookFailedContext(ctxValue, hookFailureSummary(hook), count))
         }
         return
       }
       if (record.outcome === 'exit-0' || record.outcome === 'sent') {
-        failures.delete(index)
-        alerted.delete(index)
+        failures.delete(id)
+        alerted.delete(id)
       }
     }
     if (hook.notify) {
@@ -322,7 +363,7 @@ export function apply(ctx: Context, config: Config = {}) {
     if (hook.run) {
       const limiter =
         hook.maxConcurrent !== undefined && hook.maxConcurrent > 0
-          ? { id: `hook:${index}`, max: hook.maxConcurrent }
+          ? { id: `hook:${id}`, max: hook.maxConcurrent }
           : undefined
       runner.run(hook, ctxValue, track, limiter)
       return
@@ -330,17 +371,20 @@ export function apply(ctx: Context, config: Config = {}) {
     console.warn(`[dsh-hooks] hook 既没有 run 也没有 notify，已跳过：${eventLabel(ctxValue)}`)
   }
 
-  // Per-hook-and-session debounce state (trailing timers); keyed by
-  // `hookIndex\0sessionId`; cleared on dispose.
+  // Per-hook-and-session debounce state (trailing timers); keyed by the stable
+  // runtime hook id + session id; cleared on dispose.
   const debounceTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; ctx: HookContext }>()
 
   // Synthetic usage/daily: an in-memory per-day token bucket. Bookkeeping is
-  // wired only when a usage/daily hook exists — with none declared, no
+  // wired only when a usage/daily hook exists (profile or trusted project
+  // file) — with none declared, no
   // accumulation and no day check happen at all. The day rollover is detected
   // from ordinary event traffic (no timers): the first classified event of a
   // new day reports the day that just ended. Token totals include every
   // session, subagent turns included — they are billed to the same account.
-  const hasUsageDailyHooks = hooks.some((hook) => hook.on === 'usage/daily' && hook.enabled !== false)
+  const hasEnabledHook = (event: string, cwd: string | undefined): boolean =>
+    hooks.some((hook) => hook.on === event && hook.enabled !== false) ||
+    projectHooksLoader.load(cwd).hooks.some((hook) => hook.on === event && hook.enabled !== false)
   const usageDays = new DailyUsageAccumulator()
 
   /**
@@ -360,7 +404,6 @@ export function apply(ctx: Context, config: Config = {}) {
   // the turn's first direct user message is classified (its text attached as
   // `content`), or the turn ends without one (continuation/goal rounds) —
   // then it fires without content.
-  const hasTurnStartHooks = hooks.some((hook) => hook.on === 'turn/start' && hook.enabled !== false)
   const pendingTurnStarts = new Map<string, { ctx: HookContext }>()
 
   /** Dispatch a deferred turn/start, optionally attaching the initiating text. */
@@ -491,9 +534,9 @@ export function apply(ctx: Context, config: Config = {}) {
     // Day-rollover check runs before any dispatch, so a turn ending just after
     // midnight is reported against the previous day and then bucketed into the
     // new one.
-    if (hasUsageDailyHooks) trackUsageDay(classified, sessionId)
+    if (hasEnabledHook('usage/daily', classified.cwd)) trackUsageDay(classified, sessionId)
     if (classified.event === 'turn/start') {
-      if (!hasTurnStartHooks) {
+      if (!hasEnabledHook('turn/start', classified.cwd)) {
         runMatching(classified, reasonKind)
         return
       }

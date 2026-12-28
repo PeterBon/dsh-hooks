@@ -78,6 +78,13 @@ describe('validateHookWire', () => {
   it('accepts comparison string match values', () => {
     expect(validateHookWire([{ on: 'tool/result', match: { toolDurationMs: '>10000' }, run: 'x' }])).toBeNull()
   })
+
+  it('accepts valid projects globs and rejects empty or malformed ones', () => {
+    expect(validateHookWire([{ ...runHook, projects: ['~/work/repo', '/srv/app/**'] }])).toBeNull()
+    expect(validateHookWire([{ ...runHook, projects: [] }])).toContain('projects 必须是非空')
+    expect(validateHookWire([{ ...runHook, projects: ['relative/path'] }])).toContain('绝对路径')
+    expect(validateHookWire([{ ...runHook, projects: ['/srv/['] }])).toContain('projects')
+  })
 })
 
 describe('patchTextWithHooks', () => {
@@ -86,6 +93,13 @@ describe('patchTextWithHooks', () => {
     expect(out).toContain('id: dsh-hooks')
     expect(out).toContain('- on: turn/end')
     expect(out).toContain('run: node notify.mjs')
+  })
+
+  it('keeps hook-level projects when serializing', () => {
+    const out = patchTextWithHooks('[]\n', [{ ...runHook, projects: ['~/work/repo', '/srv/app/**'] }])
+    expect(out).toContain('projects:')
+    expect(out).toContain('- ~/work/repo')
+    expect(out).toContain('- /srv/app/**')
   })
 
   it('replaces hooks while keeping other config and entries', () => {

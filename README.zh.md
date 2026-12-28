@@ -98,6 +98,7 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
 | --- | --- | --- |
 | `on` | 触发事件（见上方事件表） | 必填 |
 | `when` | 对 `turn/end` 按结束原因过滤 | 全部原因 |
+| `projects` | 项目作用域：绝对路径 glob 列表（支持 `~/...`）；仅当会话 `cwd` 命中任一模式时触发。纯目录路径含全部子目录，以 `/**` 结尾的 glob 也含目录本身。不写 = 所有项目；空数组或非法模式在加载时明确报错 | 不限制 |
 | `match` | 字段 → 正则或数值比较，全部匹配才触发；字段为上下文键（`tool`/`sessionName`/`sessionId`/`error`/`source`/`cwd`/`content`/`reason`/`turn`/`durationMs`/`toolDurationMs`…），上下文中不存在的字段视为不匹配。正则匹配字段的字符串表示；数值比较（`{ gt: 10000 }` 或 `'>10000'`，支持 `gt`/`gte`/`lt`/`lte`/`eq` 组合）只对数字字段生效，非数字字段上的比较永不匹配 | 不过滤 |
 | `run` | 通过系统 shell 执行的命令（与 `notify` 二选一） | 二选一必填 |
 | `notify` | 内置通知（与 `run` 二选一）：`channel: webhook`（HTTP JSON，`url` 可省略用 `DSH_HOOKS_WEBHOOK_URL`，`slack: true` 换单行摘要）、`channel: desktop`（系统气泡/toast）或 `channel: feishu`（用扫码流程写入的凭据直接发飞书卡片，**无需外部脚本**；见「飞书通知」一节） | 二选一必填 |
@@ -277,6 +278,58 @@ config:
   maxConcurrent: 2      # 兜底：命令变慢时并发不超过 2
 ```
 
+### 项目作用域（projects / projectHooks / 项目级 hooks 文件）
+
+hooks 默认对整个 profile 生效。有两种按项目收窄的方式，且都不会让不受信任的仓库自动执行命令。
+
+**1. 单条 hook 的 `projects` 字段**（profile 配置内的轻量作用域，适合少量项目规则）：
+
+```yaml
+- on: 'turn/end'
+  when: 'completed'
+  projects:
+    - '~/work/myrepo'          # 纯目录：该目录及其任意子目录
+    - '/srv/repos/*'           # glob：匹配完整 cwd（单层）
+    - '/srv/repos/**'          # 递归，且包含 /srv/repos 自身
+  run: 'node scripts/checkout-sync.mjs'
+```
+
+- 模式必须是绝对路径（或 `~` / `~/...`）；语法同 Node `path.matchesGlob`（`*`、`**`、`?`、`[...]`、`{a,b}`），Windows 下统一分隔符并忽略大小写。
+- 只有会话上下文 `cwd` 命中任一模式时才会触发；其它项目的会话直接忽略该 hook。
+- 显式空数组、相对路径、未闭合的 `[` / `{` 会在插件加载 / `dry-run` 加载配置时直接报错，不再静默失效。
+- `dry-run` 用 `--cwd <dir>` 或 `--field cwd=<dir>` 模拟会话工作目录来验证范围；Web 设置页的 hooks 编辑器/状态列表只管理 profile 配置的 hooks（`projects` 会在描述中保留并可在高级选项编辑）。
+
+**2. 项目级 hooks 文件 `<cwd>/.dsh/hooks.yml`**（按仓库分组配置，需显式信任）：
+
+```yaml
+# profile 的 cordis.patch.yml：显式信任列表；缺省/空 = 不加载任何项目文件
+- id: dsh-hooks
+  name: dsh-hooks
+  config:
+    projectHooks:
+      - '~/work/myrepo'        # 只信任这些项目根（同样的绝对路径/glob 规则，纯目录含子目录）
+      - '/srv/repos/**'
+    hooks: []                  # profile 级 hooks 仍最先执行
+```
+
+```yaml
+# <项目根>/.dsh/hooks.yml —— 顶层可以是数组，或 { hooks: [...] }
+hooks:
+  - on: 'turn/end'
+    when: 'completed'
+    run: 'node scripts/checkout-sync.mjs'
+```
+
+合并与容错规则：
+
+- 仅当会话 `cwd` 命中 `projectHooks` 信任列表时才读取该目录下的 `.dsh/hooks.yml`；未列出的仓库即使带有该文件也完全不会读取或执行。
+- 顺序：profile hooks 在前，项目文件 hooks 按文档顺序追加在后；历史记录中的 `hookIndex` 也按合并后的顺序编号（项目文件 hooks 接在 profile hooks 数量之后）。
+- 缺失文件 = 空作用域；插件**从不创建** `.dsh` 目录或 hooks 文件。
+- 项目文件走与 profile 配置相同的 schema 校验（事件、`when`、正则、通知渠道、数值选项、`projects`），并额外要求每条 hook 必须且只能声明 `run` 或 `notify` 之一。无效 YAML 或校验失败只禁用该项目的 hooks，profile hooks 照常运行，并在日志里按文件版本只告警一次。
+- 文件按 mtime/size 缓存；修改项目文件后下一次事件自动生效，无需重启。
+- 项目文件 hooks 不在 Web 设置页的 hooks 列表/编辑器中显示（编辑器只管理 profile 的 `cordis.patch.yml`），项目文件自身可手动编辑。
+- 安全说明：这是有意默认关闭的信任边界——克隆/打开任意仓库本身不会执行任何项目文件里的命令；只有维护者在 profile 的 `projectHooks` 显式列出该项目根（或受控的 glob 范围）后才会加载。
+
 ### turn/start 的触发内容
 
 会话日志先记录 `turn/start`、后记录该回合的 `user/message`，所以回合开始那一刻还读不到触发文本。插件因此把 `turn/start` 的派发**延迟到本回合首条直接用户消息分类后**，把消息文本注入 `DSH_HOOK_CONTENT`（截断 2000 字符）：
@@ -375,7 +428,7 @@ dsh-hooks dry-run user/message --field subagent=true --field parentSessionId=par
 
 非白名单字段或类型不符的值不会被静默丢弃——报告里会列出「已忽略无法模拟的字段」（数字必须是有限数值，字符串必须是字符串，布尔只接受布尔值或 CLI 字面量 `true`/`false`）。
 
-模拟上下文与运行时保持一致：`turn/end` 一定带 `runningSubagents`（默认 0），所以 README 推荐的 `match: { runningSubagents: '^0$' }` 在 dry-run 里也能命中；带会话头的事件（`turn/*`、`step/end`、`tool/*`、`user/message`、`session/title`、`approval/*`、`session/created|disposed`、`tree/settled`）默认带顶层会话的 `subagent=false`、`delegationDepth=0`、`sessionCreatedAt`（当前时间），`parentSessionId` / `agentPreset` 默认缺省，可用 `--field` 覆盖来模拟子代理血缘；`user/message` 默认 `source=user`，`session/title` 默认 `source=fallback`；`usage/daily` 带「昨天」与非零 token 明细；`hook/failed`、`usage/daily` 与 `agent/*` 不伪造会话头字段（这些事件的真实上下文本来就不带）。
+模拟上下文与运行时保持一致：`turn/end` 一定带 `runningSubagents`（默认 0），所以 README 推荐的 `match: { runningSubagents: '^0$' }` 在 dry-run 里也能命中；带会话头的事件（`turn/*`、`step/end`、`tool/*`、`user/message`、`session/title`、`approval/*`、`session/created|disposed`、`tree/settled`）默认带顶层会话的 `subagent=false`、`delegationDepth=0`、`sessionCreatedAt`（当前时间），`parentSessionId` / `agentPreset` 默认缺省，可用 `--field` 覆盖来模拟子代理血缘；`user/message` 默认 `source=user`，`session/title` 默认 `source=fallback`；`usage/daily` 带「昨天」与非零 token 明细；`hook/failed`、`usage/daily` 与 `agent/*` 不伪造会话头字段（这些事件的真实上下文本来就不带）。`cwd` 默认是当前进程目录，可用 `dsh-hooks dry-run user/message --cwd /path/to/repo` 或 `--field cwd=/path/to/repo` 覆盖（也是 `fields.cwd` / TESTER API 的字符串字段），用来验证 hook 的 `projects` 作用域。
 
 `dry-run` 直接读 profile 的 `cordis.patch.yml`（`id: dsh-hooks` 配置块），配置校验（非法正则等）会在这一步报错。
 

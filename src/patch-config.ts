@@ -10,12 +10,14 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import YAML from 'yaml'
 import { HOOK_EVENTS, TURN_END_REASONS } from './config.js'
+import { compileProjectMatcher } from './project-scope.js'
 
 /** Wire shape for one hook as the settings panel sends it (string regexes). */
 export interface HookWireSpec {
   on: string
   when?: string
   match?: Record<string, string>
+  projects?: string[]
   run?: string
   notify?: { channel: 'webhook' | 'desktop' | 'feishu'; url?: string; slack?: boolean } | null
   input?: 'env' | 'stdin'
@@ -79,6 +81,16 @@ export function validateHookWire(hooks: HookWireSpec[]): string | null {
     }
     if (hook.cwd !== undefined && hook.cwd !== '' && hook.cwd !== 'session' && !isAbsolute(hook.cwd)) {
       return `${label}：cwd 必须是 session 或绝对路径（收到 ${hook.cwd}）`
+    }
+    if (hook.projects !== undefined) {
+      if (!Array.isArray(hook.projects) || hook.projects.length === 0) {
+        return `${label}：projects 必须是非空路径数组（不写 = 适用于所有项目）`
+      }
+      try {
+        compileProjectMatcher(hook.projects, `${label} projects`)
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error)
+      }
     }
   }
   return null

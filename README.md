@@ -99,6 +99,7 @@ Every hook field:
 | --- | --- | --- |
 | `on` | triggering event (see the event table) | required |
 | `when` | filter `turn/end` by end reason | all reasons |
+| `projects` | project scope: absolute path glob list (`~/...` allowed); the hook runs only when the session `cwd` matches one of them. A plain directory path covers all descendants, and a glob ending in `/**` also covers the directory itself. Omit for every project; an empty array or a malformed pattern fails loudly at load | no restriction |
 | `match` | field → regex or numeric comparison, all must match; fields are context keys (`tool` / `sessionName` / `sessionId` / `error` / `source` / `cwd` / `content` / `reason` / `turn` / `durationMs` / `toolDurationMs`, …), a field absent from the context never matches. Regexes test the string form; comparisons (`{ gt: 10000 }` or `'>10000'`, ops `gt` / `gte` / `lt` / `lte` / `eq`, combinable) apply only to numeric fields and never match non-numeric ones | no filter |
 | `run` | command spawned through the platform shell (exactly one of `run` / `notify`) | one of the two required |
 | `notify` | built-in notification (exactly one of `run` / `notify`): `channel: webhook` (HTTP JSON; omit `url` to use `DSH_HOOKS_WEBHOOK_URL`, `slack: true` for a one-line summary), `channel: desktop` (platform balloon/toast), or `channel: feishu` (post the card straight from the plugin using the scan-flow credentials — **no external script**; see the Feishu section) | one of the two required |
@@ -294,6 +295,58 @@ Timing notes:
 - A turn without a direct user message (e.g. a goal continuation round) dispatches `turn/start` **without content** at `turn/end`; a new turn flushes an unclaimed previous `turn/start` first.
 - For direct-user turns the delay is typically milliseconds (`user/message` immediately follows `turn/start`), still ahead of any step/tool events.
 
+### Project scope (`projects` / `projectHooks` / project hooks file)
+
+Hooks apply to the whole profile by default. There are two ways to narrow them to a project — neither lets an untrusted repository execute commands just by being opened.
+
+**1. Per-hook `projects` field** (a lightweight scope inside the profile config):
+
+```yaml
+- on: 'turn/end'
+  when: 'completed'
+  projects:
+    - '~/work/myrepo'          # plain directory: this directory and all descendants
+    - '/srv/repos/*'           # glob matched against the full cwd (one level)
+    - '/srv/repos/**'          # recursive, including /srv/repos itself
+  run: 'node scripts/checkout-sync.mjs'
+```
+
+- Patterns must be absolute paths (or `~` / `~/...`); syntax follows Node's `path.matchesGlob` (`*`, `**`, `?`, `[...]`, `{a,b}`), with separators normalized and case folded on Windows.
+- The hook runs only when the session context `cwd` matches a pattern; sessions in other projects skip it.
+- An explicit empty array, relative paths, or unclosed `[` / `{` fail loudly when the plugin or `dry-run` loads the config instead of silently disabling the hook.
+- Use `dsh-hooks dry-run user/message --cwd /path/to/repo` (or `--field cwd=/path/to/repo`) to simulate the session working directory. The Web settings hook list/editor manages profile hooks only; `projects` is preserved in descriptors and editable under advanced options.
+
+**2. Project hooks file `<cwd>/.dsh/hooks.yml`** (grouped in the repository, explicitly trusted):
+
+```yaml
+# profile cordis.patch.yml: explicit trust list; omitted/empty = load no project files
+- id: dsh-hooks
+  name: dsh-hooks
+  config:
+    projectHooks:
+      - '~/work/myrepo'        # only trusted project roots (same absolute/glob rules; plain dir includes descendants)
+      - '/srv/repos/**'
+    hooks: []                  # profile hooks still run first
+```
+
+```yaml
+# <project root>/.dsh/hooks.yml — top level may be an array, or { hooks: [...] }
+hooks:
+  - on: 'turn/end'
+    when: 'completed'
+    run: 'node scripts/checkout-sync.mjs'
+```
+
+Merge and fault-isolation rules:
+
+- A directory's `.dsh/hooks.yml` is read only when the session `cwd` matches the `projectHooks` trust list; an untrusted repository's file is never read or executed, even if present.
+- Order: profile hooks first, then the project file's hooks in document order; `hookIndex` in history follows the merged order too (project hooks continue after the profile hooks).
+- A missing file is an empty scope; the plugin **never creates** `.dsh` or the hooks file.
+- Project files use the same schema validation as the profile config (events, `when`, regexes, notification channels, numeric options, `projects`), plus every hook must declare exactly one of `run` or `notify`. Invalid YAML or validation failure disables only that project's hooks — profile hooks keep running — and logs one warning per file revision.
+- Files are cached by mtime/size; editing a project file takes effect on the next event with no restart.
+- Project-file hooks are not listed/edited by the Web settings panel (which manages the profile's `cordis.patch.yml`); edit the project file directly.
+- Security: this trust boundary is deliberate and off by default — cloning or opening an arbitrary repository never runs commands from its files; only project roots (or controlled glob ranges) explicitly listed in the profile's `projectHooks` are loaded.
+
 ## Generic webhook example
 
 Besides Feishu, `examples/notify-webhook.mjs` posts the full hook context as one JSON document to any HTTP endpoint — Slack incoming webhooks, Discord, Lark/DingTalk custom bots, ntfy, Bark, n8n:
@@ -370,10 +423,10 @@ dsh-hooks dry-run user/message --field subagent=true --field parentSessionId=par
 Simulatable fields:
 
 - numeric: `turn`, `step`, `delegationDepth`, `sessionCreatedAt`, `durationMs`, `toolDurationMs`, `runningSubagents`, `totalSubagents`, `treeDurationMs`, `usageTurns`, `usageSessions`, `usageInputTokens`, `usageOutputTokens`, `usageCacheReadTokens`, `usageCacheWriteTokens`, `usageReasoningTokens`
-- string: `parentSessionId`, `agentPreset`, `source`
+- string: `parentSessionId`, `agentPreset`, `source`, `cwd`
 - boolean: `subagent` (`true` / `false`)
 
-Anything outside the list or of the wrong type is reported as "ignored" rather than dropped silently (numbers must be finite, strings must be strings, booleans accept booleans or the CLI literals `true`/`false`). The mock mirrors the runtime: `turn/end` always carries `runningSubagents` (0 by default), so `match: { runningSubagents: '^0$' }` is reachable in dry-run; session-backed events (`turn/*`, `step/end`, `tool/*`, `user/message`, `session/title`, `approval/*`, `session/created|disposed`, `tree/settled`) carry a top-level session's `subagent=false`, `delegationDepth=0`, and `sessionCreatedAt` (now), with `parentSessionId` / `agentPreset` absent by default and overridable via `--field` to simulate child lineage; `user/message` defaults `source=user` and `session/title` defaults `source=fallback`; `usage/daily` carries "yesterday" plus non-zero token details; `hook/failed`, `usage/daily`, and `agent/*` do not fabricate session-header fields (their real contexts have none).
+Anything outside the list or of the wrong type is reported as "ignored" rather than dropped silently (numbers must be finite, strings must be strings, booleans accept booleans or the CLI literals `true`/`false`). The mock mirrors the runtime: `turn/end` always carries `runningSubagents` (0 by default), so `match: { runningSubagents: '^0$' }` is reachable in dry-run; session-backed events (`turn/*`, `step/end`, `tool/*`, `user/message`, `session/title`, `approval/*`, `session/created|disposed`, `tree/settled`) carry a top-level session's `subagent=false`, `delegationDepth=0`, and `sessionCreatedAt` (now), with `parentSessionId` / `agentPreset` absent by default and overridable via `--field` to simulate child lineage; `user/message` defaults `source=user` and `session/title` defaults `source=fallback`; `usage/daily` carries "yesterday" plus non-zero token details; `hook/failed`, `usage/daily`, and `agent/*` do not fabricate session-header fields (their real contexts have none). `cwd` defaults to the process directory and can be overridden with `dsh-hooks dry-run user/message --cwd /path/to/repo` or `--field cwd=/path/to/repo` (also a string `fields.cwd` in the tester API) to exercise a hook's `projects` scope.
 
 `dry-run` reads the profile's `cordis.patch.yml` (the `id: dsh-hooks` block) and validates the config (bad regexes fail here).
 

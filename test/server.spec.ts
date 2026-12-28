@@ -180,6 +180,22 @@ describe('createHookHandler', () => {
     expect(value.lines.map((l) => l.matched)).toEqual([false, true])
   })
 
+  it('evaluates hook-level projects against fields.cwd on POST /dsh-hooks/test', async () => {
+    const scoped = [{ on: 'user/message', projects: ['/work/repo'], run: 'echo scoped' }] as HookSpec[]
+    const handler = createHookHandler({ hooks: scoped, history: createHistorySink({ enabled: false }) })
+    const inside = fakeRes()
+    await handler(bodyReq('/dsh-hooks/test', { event: 'user/message', fields: { cwd: '/work/repo/src' } }), inside)
+    const insideBody = readJson(inside)
+    expect(insideBody.statusCode).toBe(200)
+    expect((insideBody.body as { value: { matched: number } }).value.matched).toBe(1)
+
+    const outside = fakeRes()
+    await handler(bodyReq('/dsh-hooks/test', { event: 'user/message', fields: { cwd: '/work/other' } }), outside)
+    const outsideBody = readJson(outside)
+    expect(outsideBody.statusCode).toBe(200)
+    expect((outsideBody.body as { value: { matched: number } }).value.matched).toBe(0)
+  })
+
   it('simulates documented optional context fields on POST /dsh-hooks/test', async () => {
     const scoped = [
       { on: 'session/created', match: { subagent: /^false$/, delegationDepth: /^0$/ }, run: 'echo root' },

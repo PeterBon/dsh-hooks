@@ -19,6 +19,7 @@ export interface HookDescriptor {
   on: string
   when?: string
   match?: Record<string, string>
+  projects?: string[]
   run?: string
   notify?: { channel: 'webhook' | 'desktop' | 'feishu'; url?: string; slack?: boolean }
   input?: 'env' | 'stdin'
@@ -36,6 +37,7 @@ export interface HookWireSpec {
   on: string
   when?: string
   match?: Record<string, string>
+  projects?: string[]
   run?: string
   notify?: { channel: 'webhook' | 'desktop' | 'feishu'; url?: string; slack?: boolean } | null
   input?: 'env' | 'stdin'
