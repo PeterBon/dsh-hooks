@@ -30,9 +30,20 @@ function expandHome(input: string): string {
 export function normalizeProjectPath(input: string): string {
   let value = expandHome(normalizeSeparators(input))
   const unc = value.startsWith('//')
-  value = value.replace(/\/{2,}/g, '/')
+  // Linear slash collapse (a regex here is flagged as super-linear on
+  // user-controlled paths with many repeated slashes).
+  let collapsed = ''
+  let previousSlash = false
+  for (const char of value) {
+    const slash = char === '/'
+    if (!slash || !previousSlash) collapsed += char
+    previousSlash = slash
+  }
+  value = collapsed
   if (unc) value = `/${value}`
-  if (value.length > 1) value = value.replace(/\/+$/, '')
+  let end = value.length
+  while (end > 1 && value.charCodeAt(end - 1) === 47) end -= 1
+  value = value.slice(0, end)
   if (value === '') value = '/'
   return process.platform === 'win32' ? value.toLowerCase() : value
 }
