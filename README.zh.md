@@ -381,8 +381,9 @@ dsh-hooks dry-run user/message --field subagent=true --field parentSessionId=par
 
 ## Web GUI
 
-安装后，dsh web 的设置面板里会出现「Hooks」分区（与「通用」「插件」平级）；dsh 0.2.2-rc.4 起
-插件页也会显示同一个分区（在那里关闭只回到打开前的视图，不会退出设置）。
+安装后，dsh web 的设置面板里会出现「Hooks 设置」分区（英文界面为「Hooks」；与「通用」「插件」平级）；dsh 0.2.2-rc.4 起
+插件页也会显示同一个分区（在那里关闭只回到打开前的视图，不会退出设置）。面板文案已本地化（简体中文 / English），
+通过 DSH 客户端 locale 服务注册 `dshHooks` 词典并跟随设置里的语言偏好实时切换；其他内置语言回退英文。
 
 - **状态徽章**：插件版本、运行中的 profile、hook 数、历史条数，以及运行诊断（正在执行的 hook 数、失败数——失败徽章可点击，直接打开只看失败的执行历史）
 - **profile 选择器**：卡片顶部的下拉框（只列出已有的 profile，运行中的标为「（运行中）」并优先排序），决定编辑器 / 飞书连接 / 保存写到哪个 profile；选择与运行中不同时会提示「只改目标 profile」

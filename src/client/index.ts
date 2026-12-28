@@ -15,13 +15,16 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // package that used to carry that declaration).
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+// Type-only: pulls `ctx.locale` into this program (DSH client locale runtime).
+import type {} from '@deepseek-ai/dsh-client-locale/client'
 import { HooksSettingsCard } from './settings-card.tsx'
+import { DSH_HOOKS_LOCALE_NS, dshHooksEn, dshHooksZh } from './i18n.ts'
 import cardCss from './settings-card.module.css?inline'
 
 export const name = 'dsh-hooks'
 
 /** Required services: the slot registry must be up before this plugin applies. */
-export const inject = ['slots'] as const
+export const inject = ['slots', 'locale'] as const
 
 const STYLE_ID = 'dsh-hooks-ui-style'
 
@@ -35,14 +38,33 @@ export function apply(ctx: ClientContext): void {
 
   injectCardStyle()
 
+  // Register the card's dictionaries before the slot renders so `t` resolves
+  // from the first frame; switching language later re-renders via the seat.
   try {
+    ctx.effect(() => {
+      const disposeZh = ctx.locale.register(DSH_HOOKS_LOCALE_NS, 'zh', dshHooksZh)
+      const disposeEn = ctx.locale.register(DSH_HOOKS_LOCALE_NS, 'en', dshHooksEn)
+      return () => {
+        disposeZh()
+        disposeEn()
+      }
+    }, 'dsh-hooks-ui: dictionaries')
+  } catch (error) {
+    console.error('[dsh-hooks-ui] locale registration failed:', error)
+  }
+
+  try {
+    const t = ctx.locale.bind(DSH_HOOKS_LOCALE_NS)
     ctx.slots.inject('settings.section', () => {
       const unregister = ctx.slots.register(
         {
           name: 'settings.section',
           id: 'dsh-hooks',
           order: 100,
-          label: 'Hooks',
+          // Re-read on every projection so the navigation label follows the
+          // active locale without re-registration.
+          label: () => t('nav.label'),
+          locale: DSH_HOOKS_LOCALE_NS,
         },
         HooksSettingsCard,
       )

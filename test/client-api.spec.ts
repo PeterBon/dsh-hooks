@@ -9,6 +9,7 @@ import {
   formatTime,
   historyExportName,
   historyToJsonl,
+  NETWORK_ERROR,
   outcomeLabel,
   outcomeTone,
   postFeishuCancel,
@@ -22,6 +23,10 @@ import {
   postTestDetailed,
   type HistoryRecord,
 } from '../src/client/api.ts'
+import { dshHooksEn, dshHooksZh, type DshHooksTranslate } from '../src/client/i18n.ts'
+
+const tZh = ((key: string) => (dshHooksZh as Record<string, string>)[key] ?? key) as DshHooksTranslate
+const tEn = ((key: string) => (dshHooksEn as Record<string, string>)[key] ?? key) as DshHooksTranslate
 
 function jsonResponse(body: unknown, ok = true, status = 200) {
   return {
@@ -97,7 +102,7 @@ describe('postTest', () => {
       })
       expect(
         await postTestDetailed({ event: 'x' }, vi.fn().mockRejectedValue(new Error('down')) as never),
-      ).toEqual({ ok: false, error: '网络请求失败' })
+      ).toEqual({ ok: false, error: NETWORK_ERROR })
     } finally {
       warn.mockRestore()
     }
@@ -125,9 +130,11 @@ describe('formatters', () => {
   })
 
   it('labels and tones outcomes', () => {
-    expect(outcomeLabel('exit-0')).toBe('成功')
-    expect(outcomeLabel('exit-nonzero')).toBe('失败')
-    expect(outcomeLabel('unknown-thing')).toBe('unknown-thing')
+    expect(outcomeLabel('exit-0', tZh)).toBe('成功')
+    expect(outcomeLabel('exit-nonzero', tZh)).toBe('失败')
+    expect(outcomeLabel('exit-0', tEn)).toBe('Success')
+    expect(outcomeLabel('exit-nonzero', tEn)).toBe('Failed')
+    expect(outcomeLabel('unknown-thing', tEn)).toBe('unknown-thing')
     expect(outcomeTone('sent')).toBe('ok')
     expect(outcomeTone('send-failed')).toBe('bad')
     expect(outcomeTone('timeout')).toBe('warn')
@@ -212,7 +219,7 @@ describe('Feishu API client', () => {
     try {
       expect(await postFeishuTest(vi.fn().mockRejectedValue(new Error('down')) as never)).toEqual({
         ok: false,
-        error: '网络请求失败',
+        error: NETWORK_ERROR,
       })
     } finally {
       warn.mockRestore()

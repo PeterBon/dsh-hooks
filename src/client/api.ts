@@ -4,6 +4,14 @@
  * tests can inject mocks. Envelope errors surface as null + console.warn,
  * never throws: the panel must degrade, not crash.
  */
+import type { DshHooksLocaleKey, DshHooksTranslate } from './i18n.ts'
+
+/**
+ * Sent by the API client when the request itself failed (offline, DNS, …).
+ * The UI maps this sentinel to its localized `error.network` copy; transport
+ * failures must not bake a language into the framework-free client.
+ */
+export const NETWORK_ERROR = 'network-error'
 
 /** One hook as the status route describes it (string regexes, no secrets). */
 export interface HookDescriptor {
@@ -236,7 +244,7 @@ export async function postTestDetailed(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     console.warn(`[dsh-hooks-ui] POST /dsh-hooks/test failed: ${message}`)
-    return { ok: false, error: '网络请求失败' }
+    return { ok: false, error: NETWORK_ERROR }
   }
 }
 
@@ -299,7 +307,7 @@ async function postFeishu(
     }
   } catch (error) {
     console.warn(`[dsh-hooks-ui] POST ${path} failed: ${error instanceof Error ? error.message : String(error)}`)
-    return { ok: false, error: '网络请求失败' }
+    return { ok: false, error: NETWORK_ERROR }
   }
 }
 
@@ -368,7 +376,7 @@ async function postValue(
     }
   } catch (error) {
     console.warn(`[dsh-hooks-ui] POST ${path} failed: ${error instanceof Error ? error.message : String(error)}`)
-    return { ok: false, error: '网络请求失败' }
+    return { ok: false, error: NETWORK_ERROR }
   }
 }
 
@@ -437,19 +445,20 @@ export function formatDuration(ms: number): string {
   return `${minutes}m${String(seconds).padStart(2, '0')}s`
 }
 
-/** Chinese outcome labels. */
-const OUTCOME_LABELS: Record<string, string> = {
-  spawned: '已启动',
-  'spawn-failed': '启动失败',
-  timeout: '超时',
-  'exit-0': '成功',
-  'exit-nonzero': '失败',
-  sent: '已发送',
-  'send-failed': '发送失败',
+/** Outcome code → dictionary key; unknown codes are shown verbatim. */
+const OUTCOME_LABEL_KEYS: Record<string, DshHooksLocaleKey> = {
+  spawned: 'outcome.spawned',
+  'spawn-failed': 'outcome.spawn-failed',
+  timeout: 'outcome.timeout',
+  'exit-0': 'outcome.exit-0',
+  'exit-nonzero': 'outcome.exit-nonzero',
+  sent: 'outcome.sent',
+  'send-failed': 'outcome.send-failed',
 }
 
-export function outcomeLabel(outcome: string): string {
-  return OUTCOME_LABELS[outcome] ?? outcome
+export function outcomeLabel(outcome: string, t: DshHooksTranslate): string {
+  const key = OUTCOME_LABEL_KEYS[outcome]
+  return key === undefined ? outcome : t(key)
 }
 
 export type OutcomeTone = 'ok' | 'bad' | 'warn' | 'neutral'
