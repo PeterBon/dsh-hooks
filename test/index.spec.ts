@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { apply, countRunningSubagents, DSH_HOOKS_GUIDANCE, inspectSubagentTree } from '../src/index.js'
+import {
+  apply,
+  countRunningSubagents,
+  DSH_HOOKS_GUIDANCE,
+  DSH_HOOKS_GUIDANCE_EN,
+  DSH_HOOKS_GUIDANCE_TEXTS,
+  inspectSubagentTree,
+  resolveGuidance,
+} from '../src/index.js'
 
 // Mock spawn so dispatched hooks never launch real shells in tests.
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }))
@@ -104,10 +112,78 @@ describe('apply soft-dependency wiring', () => {
     expect(effectLabels).toContain('dsh-hooks: prompt section')
   })
 
+  it('installs built-in English, localized, or custom guidance per config', () => {
+    const sections: Array<{ name: string; order?: number; text: string }> = []
+    const systemPrompt = {
+      section: (spec: { name: string; order?: number; text: string }) => {
+        sections.push(spec)
+        return () => {}
+      },
+    }
+    const { ctx } = fakeCtx({ systemPrompt })
+
+    apply(ctx, { hooks: [], guidance: 'en' })
+    expect(sections).toHaveLength(1)
+    expect(sections[0]).toMatchObject({ name: 'plugin:dsh-hooks', order: 200, text: DSH_HOOKS_GUIDANCE_EN })
+    expect(sections[0].text).not.toBe(DSH_HOOKS_GUIDANCE)
+    expect(sections[0].text).toContain('dsh-hooks')
+
+    apply(ctx, { hooks: [], guidance: 'EN' })
+    expect(sections).toHaveLength(2)
+    expect(sections[1].text).toBe(DSH_HOOKS_GUIDANCE_EN)
+
+    apply(ctx, { hooks: [], guidance: '  Use dsh-hooks only when asked.  ' })
+    expect(sections).toHaveLength(3)
+    expect(sections[2].text).toBe('  Use dsh-hooks only when asked.  ')
+  })
+
+  it('does not register the guidance section when disabled or blank', () => {
+    for (const guidance of [false, '', '   '] as const) {
+      const sections: Array<{ name: string; text: string }> = []
+      const systemPrompt = {
+        section: (spec: { name: string; text: string }) => {
+          sections.push(spec)
+          return () => {}
+        },
+      }
+      const { ctx, effectLabels } = fakeCtx({ systemPrompt })
+      apply(ctx, { hooks: [], guidance })
+      expect(sections).toEqual([])
+      expect(effectLabels).not.toContain('dsh-hooks: prompt section')
+    }
+  })
+
   it('skips both extras when neither service exists', () => {
     const { ctx, effectLabels } = fakeCtx()
     apply(ctx, { hooks: [] })
     expect(effectLabels.filter((l) => l.includes('routes') || l.includes('prompt'))).toEqual([])
+  })
+})
+
+describe('resolveGuidance', () => {
+  it('keeps the built-in Chinese text as the default and for true/zh', () => {
+    expect(resolveGuidance(undefined)).toBe(DSH_HOOKS_GUIDANCE)
+    expect(resolveGuidance(true)).toBe(DSH_HOOKS_GUIDANCE)
+    expect(resolveGuidance('zh')).toBe(DSH_HOOKS_GUIDANCE_TEXTS.zh)
+    expect(resolveGuidance(' zh ')).toBe(DSH_HOOKS_GUIDANCE)
+  })
+
+  it('selects the built-in English text for en (case-insensitive)', () => {
+    expect(resolveGuidance('en')).toBe(DSH_HOOKS_GUIDANCE_EN)
+    expect(resolveGuidance(' EN ')).toBe(DSH_HOOKS_GUIDANCE_EN)
+    expect(DSH_HOOKS_GUIDANCE_TEXTS.en).toBe(DSH_HOOKS_GUIDANCE_EN)
+    expect(DSH_HOOKS_GUIDANCE_EN).not.toBe(DSH_HOOKS_GUIDANCE)
+  })
+
+  it('disables the section for false or blank strings', () => {
+    expect(resolveGuidance(false)).toBeUndefined()
+    expect(resolveGuidance('')).toBeUndefined()
+    expect(resolveGuidance('   ')).toBeUndefined()
+  })
+
+  it('returns any other non-empty string verbatim as custom guidance', () => {
+    expect(resolveGuidance('Custom guidance.')).toBe('Custom guidance.')
+    expect(resolveGuidance('  keep surrounding spaces  ')).toBe('  keep surrounding spaces  ')
   })
 })
 

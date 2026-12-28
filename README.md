@@ -31,6 +31,7 @@ Add a config block to your profile's `cordis.patch.yml`:
 - id: dsh-hooks
   name: dsh-hooks
   config:
+    guidance: 'zh'                 # optional: system-prompt guidance (zh default / en / false off / custom text)
     hooks:
       - on: 'turn/end'
         when: 'completed'            # optional: only completed turns
@@ -71,6 +72,25 @@ Add a config block to your profile's `cordis.patch.yml`:
         enabled: false               # optional: disable without deleting
         cwd: 'session'               # optional: run in the session working directory
         run: 'node examples/log-turn.mjs'
+```
+
+### System-prompt guidance (`guidance`)
+
+In profiles that provide the shared `systemPrompt` service (e.g. web / desktop), dsh-hooks injects a model-facing guidance section into every session's system prompt, telling the model the plugin is installed, which events can be hooked, and how to validate configuration with `dsh-hooks dry-run` / `tail`. The top-level `guidance` option controls that text:
+
+| Value | Behavior |
+| --- | --- |
+| omitted / `true` / `'zh'` | built-in Chinese guidance (previous behavior, default) |
+| `'en'` | built-in English guidance (`zh` / `en` are case-insensitive and trimmed) |
+| `false`, an empty string, or whitespace only | disabled: no system-prompt section is registered |
+| any other non-empty string | used verbatim as custom guidance (your own wording or a shorter prompt) |
+
+```yaml
+- id: dsh-hooks
+  name: dsh-hooks
+  config:
+    guidance: 'en'        # or false to disable, or any custom text
+    hooks: []
 ```
 
 Every hook field:

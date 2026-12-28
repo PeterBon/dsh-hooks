@@ -116,6 +116,14 @@ export interface Config {
     hooks?: HookSpec[];
     history?: HistoryConfig | null;
     /**
+     * Model-facing system-prompt guidance (web profile only: installed when the
+     * shared `systemPrompt` service exists). `undefined` / `true` / `'zh'` uses
+     * the built-in Chinese text; `'en'` the built-in English text; `false` (or a
+     * blank string) disables the section; any other non-empty string is used
+     * verbatim as custom guidance. Defaults to the built-in Chinese text.
+     */
+    guidance?: boolean | string;
+    /**
      * Consecutive failure count (spawn-failed / exit-nonzero / timeout /
      * send-failed; one logical run counts once, internal retries included)
      * that emits the synthetic `hook/failed` event. Defaults to 3; values

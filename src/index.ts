@@ -152,6 +152,33 @@ export { createHistorySink } from './history.js'
 export const DSH_HOOKS_GUIDANCE =
   '本机已安装 dsh-hooks 插件（DeepSeek Harness 配置驱动生命周期 hooks）：可在 profile 的 cordis.patch.yml 声明「事件 → 命令/通知」的 hook（turn/start、turn/end、tree/settled、step/end、tool/call、tool/result、user/message、approval/asked、approval/decided、session/title、session/created、session/disposed、agent/created、agent/disposed、agent/error、agent/status、hook/failed、usage/daily 共 18 类事件），支持 when 原因过滤、match 字段正则/数值比较过滤（如 \'>10000\'）、stdin JSON 输入、opt-in 重试、执行选项（enabled 停用 / cwd 工作目录 / maxConcurrent + debounceMs 防高频风暴）、内置 webhook/desktop/feishu 通知渠道；执行历史记录于 ~/.dsh/dsh-hooks/history.jsonl，`dsh-hooks tail` 可实时跟踪、`dsh-hooks dry-run <event>` 可模拟事件（含 runningSubagents/usage 等数值字段）验证配置。用户提到「hooks / 钩子 / 生命周期 / 通知配置」时即指本插件，请据此协作。'
 
+/** Built-in English counterpart of {@link DSH_HOOKS_GUIDANCE}. */
+export const DSH_HOOKS_GUIDANCE_EN =
+  'The dsh-hooks plugin is installed on this machine (DeepSeek Harness config-driven lifecycle hooks): hooks are declared in the profile\'s cordis.patch.yml as event -> command/notification (18 events: turn/start, turn/end, tree/settled, step/end, tool/call, tool/result, user/message, approval/asked, approval/decided, session/title, session/created, session/disposed, agent/created, agent/disposed, agent/error, agent/status, hook/failed, usage/daily), supporting `when` reason filters, `match` field regex/numeric comparison filters (e.g. \'>10000\'), stdin JSON input, opt-in retries, execution options (enabled to disable / cwd working directory / maxConcurrent + debounceMs against high-frequency storms), and built-in webhook/desktop/feishu notification channels. Execution history is recorded in ~/.dsh/dsh-hooks/history.jsonl; `dsh-hooks tail` follows it live and `dsh-hooks dry-run <event>` simulates events (including numeric fields such as runningSubagents and usage) to validate configuration. When the user mentions "hooks", lifecycle hooks, or notification configuration, they mean this plugin — cooperate accordingly.'
+
+/** Built-in guidance texts selectable through `config.guidance`. */
+export const DSH_HOOKS_GUIDANCE_TEXTS = { zh: DSH_HOOKS_GUIDANCE, en: DSH_HOOKS_GUIDANCE_EN } as const
+
+/**
+ * Resolve the configured `guidance` option to the text installed as the
+ * model-facing system-prompt section, or `undefined` when the section should
+ * not be registered at all.
+ *
+ * - `undefined` / `true` / `'zh'` → built-in Chinese (backwards-compatible default)
+ * - `false` / blank string → disabled
+ * - `'en'` → built-in English (`zh`/`en` are matched case-insensitively after trimming)
+ * - any other non-empty string → custom guidance, used verbatim
+ */
+export function resolveGuidance(guidance: Config['guidance']): string | undefined {
+  if (guidance === undefined || guidance === true) return DSH_HOOKS_GUIDANCE
+  if (guidance === false) return undefined
+  if (guidance.trim() === '') return undefined
+  const builtin = guidance.trim().toLowerCase()
+  if (builtin === 'zh') return DSH_HOOKS_GUIDANCE_TEXTS.zh
+  if (builtin === 'en') return DSH_HOOKS_GUIDANCE_TEXTS.en
+  return guidance
+}
+
 export function apply(ctx: Context, config: Config = {}) {
   const hooks: readonly HookSpec[] = config.hooks ?? []
   const history: HistorySink = createHistorySink(config.history ?? undefined)
@@ -192,9 +219,10 @@ export function apply(ctx: Context, config: Config = {}) {
   const systemPrompt = ctx.get('systemPrompt', false) as
     | { section(spec: { name: string; order?: number; text: string }): () => void }
     | undefined
-  if (systemPrompt !== undefined) {
+  const guidanceText = resolveGuidance(config.guidance)
+  if (systemPrompt !== undefined && guidanceText !== undefined) {
     ctx.effect(
-      () => systemPrompt.section({ name: 'plugin:dsh-hooks', order: 200, text: DSH_HOOKS_GUIDANCE }),
+      () => systemPrompt.section({ name: 'plugin:dsh-hooks', order: 200, text: guidanceText }),
       'dsh-hooks: prompt section',
     )
   }

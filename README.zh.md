@@ -30,6 +30,7 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
 - id: dsh-hooks
   name: dsh-hooks
   config:
+    guidance: 'zh'                 # 可选：系统提示指引（zh 默认 / en / false 关闭 / 自定义文本）
     hooks:
       - on: 'turn/end'
         when: 'completed'            # 可选：只在回合正常完成时触发
@@ -70,6 +71,25 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
         enabled: false               # 可选：停用但不删除（跳过派发）
         cwd: 'session'               # 可选：在会话工作目录执行
         run: 'node examples/log-turn.mjs'
+```
+
+### 系统提示指引（`guidance`）
+
+在提供共享 `systemPrompt` 服务的 profile（如 web / desktop）中，dsh-hooks 会向每个会话的系统提示注入一段模型协作指引，告诉模型本机安装了插件、可声明哪些事件以及如何用 `dsh-hooks dry-run` / `tail` 验证配置。顶层 `guidance` 决定这段文本：
+
+| 取值 | 行为 |
+| --- | --- |
+| 缺省 / `true` / `'zh'` | 内置中文指引（与旧版一致，默认） |
+| `'en'` | 内置英文指引（`zh` / `en` 不区分大小写，忽略首尾空白） |
+| `false` 或空字符串 / 纯空白 | 关闭：不注册系统提示 section，不向模型注入任何内容 |
+| 其他非空字符串 | 原样作为自定义指引注入（可写你自己的语言或精简提示词） |
+
+```yaml
+- id: dsh-hooks
+  name: dsh-hooks
+  config:
+    guidance: 'en'        # 或 false 关闭，或任意自定义文本
+    hooks: []
 ```
 
 每个 hook 的完整字段：
