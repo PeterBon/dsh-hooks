@@ -55,6 +55,22 @@ describe('parseProjectHooks', () => {
   it('validates hook-level projects globs in project files too', () => {
     expect(() => parseProjectHooks('- on: turn/end\n  run: x\n  projects:\n    - relative/path\n')).toThrow(/绝对路径/)
   })
+
+  it('allows SessionStart inject: true in project files and rejects invalid inject declarations', () => {
+    const parsed = parseProjectHooks('- on: SessionStart\n  inject: true\n  run: echo context\n')
+    expect(parsed.hooks).toHaveLength(1)
+    expect(parsed.hooks[0]).toMatchObject({ on: 'SessionStart', inject: true, run: 'echo context' })
+    expect(parseProjectHooks('- on: SessionStart\n  run: echo plain\n').hooks[0]?.inject).toBe(false)
+
+    expect(() => parseProjectHooks('- on: turn/end\n  inject: true\n  run: x\n')).toThrow(/SessionStart/)
+    expect(() =>
+      parseProjectHooks('- on: SessionStart\n  inject: true\n  notify:\n    channel: desktop\n'),
+    ).toThrow(/notify/)
+    expect(() =>
+      parseProjectHooks('- on: SessionStart\n  inject: true\n  run: x\n  debounceMs: 100\n'),
+    ).toThrow(/debounceMs/)
+    expect(() => parseProjectHooks('- on: SessionStart\n  inject: yes\n  run: x\n')).toThrow()
+  })
 })
 
 describe('createProjectHooksLoader', () => {

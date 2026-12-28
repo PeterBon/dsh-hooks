@@ -140,6 +140,29 @@ describe('createHookHandler', () => {
     })
   })
 
+  it('surfaces inject: true for SessionStart hooks in the panel descriptor', async () => {
+    const withInject = [
+      { on: 'SessionStart', run: 'node context.mjs', inject: true },
+      { on: 'turn/end', run: 'echo plain' },
+    ] as HookSpec[]
+    const handler = createHookHandler({ hooks: withInject, history: createHistorySink({ enabled: false }) })
+    const res = fakeRes()
+    await handler(fakeReq(), res)
+    const value = (readJson(res).body as { value: { hooks: Array<Record<string, unknown>> } }).value
+    expect(value.hooks[0]).toMatchObject({ on: 'SessionStart', run: 'node context.mjs', inject: true })
+    expect(value.hooks[1]?.inject).toBeUndefined()
+  })
+
+  it('simulates SessionStart with source=startup and accepts a resume override', async () => {
+    const sessionStart = [{ on: 'SessionStart', match: { source: /^resume$/ }, run: 'echo resume' }] as HookSpec[]
+    const handler = createHookHandler({ hooks: sessionStart, history: createHistorySink({ enabled: false }) })
+    const res = fakeRes()
+    await handler(bodyReq('/dsh-hooks/test', { event: 'SessionStart', fields: { source: 'resume' } }), res)
+    const value = (readJson(res).body as { value: { matched: number; fields: Record<string, unknown> } }).value
+    expect(value.matched).toBe(1)
+    expect(value.fields).toMatchObject({ source: 'resume', subagent: false, delegationDepth: 0 })
+  })
+
   it('serves the newest N history records', async () => {
     const history = createHistorySink({ enabled: false })
     for (let i = 0; i < 5; i++) {

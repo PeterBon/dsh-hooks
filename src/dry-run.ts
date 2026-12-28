@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs'
 import YAML from 'yaml'
-import { Config, type HookSpec, type TurnEndReasonKind } from './config.js'
+import { Config, type HookSpec, type TurnEndReasonKind, validateHookInject } from './config.js'
 import { matchFilters } from './events.js'
 import type { HookContext } from './context.js'
 import { DEFAULT_HISTORY_PATH, type HookRunRecord } from './history.js'
@@ -14,6 +14,7 @@ import { compileHookProjectMatchers } from './project-scope.js'
 import { localDayKey } from './usage.js'
 import { createHookRunner } from './runner.js'
 import { fireNotify } from './notify.js'
+import { capInjectOutput } from './inject.js'
 
 /**
  * Wait until every spawned hook has exited, bounded by `timeoutMs`.
@@ -93,6 +94,10 @@ export function loadHooks(profile: string, paths: { patchFile?: string } = {}): 
   // Validate hook-level `projects` globs at load time (bad patterns must not
   // silently disable a hook).
   compileHookProjectMatchers(hooks)
+  hooks.forEach((hook, index) => {
+    const error = validateHookInject(hook, `hook #${index + 1}`)
+    if (error !== null) throw new Error(error)
+  })
   return { hooks, source: file }
 }
 
@@ -225,6 +230,7 @@ const SESSION_META_EVENTS: ReadonlySet<string> = new Set([
   'session/title',
   'session/created',
   'session/disposed',
+  'SessionStart',
   'tree/settled',
 ])
 
@@ -261,6 +267,11 @@ export function mockContext(event: string, overrides: Partial<HookContext> = {})
     // The deterministic fallback title is the default title source kind; an
     // LLM/user title can be simulated with --field source=provider|user.
     ctx.source = 'fallback'
+  }
+  if (event === 'SessionStart') {
+    // Fresh creation is the common case; resume/clear/compact can be simulated
+    // with --field source=resume (or the tester's fields.source).
+    ctx.source = 'startup'
   }
   if (event === 'turn/end') {
     // The real turn/end context ALWAYS carries the live subagent count (0 when
@@ -309,6 +320,7 @@ export function describeHook(hook: HookSpec): string {
       : ''
   const options = [
     hook.enabled === false ? ' enabled:false' : '',
+    hook.inject === true ? ' inject:true' : '',
     hook.cwd !== undefined ? ` cwd:${hook.cwd}` : '',
     hook.projects !== undefined && hook.projects.length > 0 ? ` projects:${hook.projects.join(',')}` : '',
     hook.maxConcurrent !== undefined && hook.maxConcurrent > 0 ? ` maxConcurrent:${hook.maxConcurrent}` : '',
@@ -408,13 +420,23 @@ export async function runDryRun(options: DryRunOptions): Promise<{ matched: numb
       },
     )
     let spawned = 0
+    const injectPreviews: Array<{ index: number; stdout: string }> = []
     for (const line of matched) {
       const hook = hooks[line.index - 1]
       if (hook.run) {
         print(`▶ 执行 [${line.index}] ${describeHook(hook)}`)
-        const outcome = runner.run(hook, ctx)
-        if (outcome.ok) spawned += 1
-        else print(`  ✗ ${outcome.reason}${outcome.detail ? `: ${outcome.detail}` : ''}`)
+        if (hook.inject === true) {
+          // dry-run has no live agent to inject into: wait for the command and
+          // show a bounded stdout preview instead of pretending delivery.
+          const result = await runner.runCaptured(hook, ctx)
+          if (result.outcome === 'exit-0' && result.stdout.trim() !== '') {
+            injectPreviews.push({ index: line.index, stdout: result.stdout.trim() })
+          }
+        } else {
+          const outcome = runner.run(hook, ctx)
+          if (outcome.ok) spawned += 1
+          else print(`  ✗ ${outcome.reason}${outcome.detail ? `: ${outcome.detail}` : ''}`)
+        }
       } else if (hook.notify) {
         print(`▶ 发送 [${line.index}] notify:${hook.notify.channel}`)
         await fireNotify(hook.notify, ctx, undefined, { retries: hook.retries, retryDelayMs: hook.retryDelayMs })
@@ -424,11 +446,19 @@ export async function runDryRun(options: DryRunOptions): Promise<{ matched: numb
       // Wait for the children instead of exiting on top of them; without this
       // the report could only ever say "spawned" and never "delivered".
       const drained = await drainHooks(runner)
-      for (const record of finished) {
-        print(`  ↳ ${record.command} —— ${describeOutcome(record)}`)
-      }
       if (!drained) {
         print(`  ⚠ 等待超时：仍有 ${runner.stats().inFlight} 个 hook 在运行（本轮结果未包含它们）`)
+      }
+    }
+    for (const record of finished) {
+      print(`  ↳ ${record.command} —— ${describeOutcome(record)}`)
+    }
+    if (injectPreviews.length > 0) {
+      print('  ⚠ dry-run 没有 live agent 会话：SessionStart inject 的 stdout 仅预览，未注入模型上下文：')
+      for (const preview of injectPreviews) {
+        const { text } = capInjectOutput(preview.stdout)
+        print(`  ── [${preview.index}] stdout 预览 ──`)
+        for (const textLine of text.split(/\r?\n/)) print(`  ${textLine}`)
       }
     }
   } else if (matched.length > 0) {

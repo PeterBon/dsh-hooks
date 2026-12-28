@@ -1,6 +1,19 @@
 /** Hookable event kinds. v1 is emit-only: no waterfall/interception events. */
-export declare const HOOK_EVENTS: readonly ['turn/start', 'turn/end', 'tree/settled', 'step/end', 'tool/call', 'tool/result', 'user/message', 'approval/asked', 'approval/decided', 'session/title', 'session/created', 'session/disposed', 'agent/created', 'agent/disposed', 'agent/error', 'agent/status', 'hook/failed', 'usage/daily'];
+export declare const HOOK_EVENTS: readonly ['turn/start', 'turn/end', 'tree/settled', 'step/end', 'tool/call', 'tool/result', 'user/message', 'approval/asked', 'approval/decided', 'session/title', 'session/created', 'session/disposed', 'agent/created', 'agent/disposed', 'agent/error', 'agent/status', 'hook/failed', 'usage/daily', 'SessionStart'];
 export type HookEvent = (typeof HOOK_EVENTS)[number];
+/** Structural fields needed to validate the opt-in `inject` switch. */
+export interface HookInjectShape {
+    on: string;
+    run?: string;
+    notify?: unknown;
+    inject?: boolean;
+    debounceMs?: number;
+}
+/**
+ * Validate the opt-in model-context injection switch. Returns a user-facing
+ * error message, or null when the hook is valid (or `inject` is not enabled).
+ */
+export declare function validateHookInject(hook: HookInjectShape, label: string): string | null;
 /** `turn/end` reason kinds (from @deepseek-ai/dsh-session TurnEndReasonMap). */
 export declare const TURN_END_REASONS: readonly ['completed', 'error', 'aborted', 'blocked', 'max-tokens', 'interrupted', 'forked'];
 export type TurnEndReasonKind = (typeof TURN_END_REASONS)[number];
@@ -69,6 +82,15 @@ export interface HookSpec {
     run?: string;
     /** Built-in notification channel. Exactly one of `run` and `notify` must be declared. */
     notify?: NotifySpec | null;
+    /**
+     * Opt-in model-context injection (default false). Only valid on
+     * `SessionStart` together with `run`: the plugin awaits the command during
+     * DSH's serial `agent/created` phase and delivers its stdout (merged with
+     * other matching inject hooks, in order) as one pending user-role context
+     * message through `agent.inject()`. Failures/timeouts/empty stdout never
+     * block session creation and inject nothing.
+     */
+    inject?: boolean;
     /**
      * How the context reaches the command. `env` (default) passes the
      * `DSH_HOOK_*` variables only; `stdin` additionally writes the full

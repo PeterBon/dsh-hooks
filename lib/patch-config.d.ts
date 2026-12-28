@@ -5,6 +5,7 @@ export interface HookWireSpec {
     match?: Record<string, string>;
     projects?: string[];
     run?: string;
+    inject?: boolean;
     notify?: {
         channel: 'webhook' | 'desktop' | 'feishu';
         url?: string;

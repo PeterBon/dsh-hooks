@@ -476,3 +476,187 @@ describe('capture cap', () => {
     expect(Array.from(text).every((char) => char === '😀')).toBe(true)
   })
 })
+
+describe('runCaptured', () => {
+  const ctx = { event: 'SessionStart', timestamp: 'T' }
+
+  it('resolves exit-0 with captured stdout/stderr and releases the limiter', async () => {
+    const records: Array<{ outcome: string }> = []
+    const runner = createHookRunner()
+    fakeChildRef = fakeChild()
+    spawnMock.mockReturnValue(fakeChildRef as never)
+    const limiter = { id: 'hook:a', max: 1 }
+
+    const promise = runner.runCaptured(
+      { on: 'SessionStart', run: 'x' },
+      ctx,
+      (record) => records.push(record),
+      limiter,
+    )
+    expect(runner.stats().inFlight).toBe(1)
+    fakeChildRef.stdout.emit('data', Buffer.from('hello '))
+    fakeChildRef.stdout.emit('data', Buffer.from('world'))
+    fakeChildRef.stderr.emit('data', Buffer.from('warn'))
+    fakeChildRef.emit('close', 0)
+
+    const result = await promise
+    expect(result).toMatchObject({ outcome: 'exit-0', exitCode: 0, stdout: 'hello world', stderr: 'warn' })
+    expect(typeof result.durationMs).toBe('number')
+    expect(records.map((r) => r.outcome)).toEqual(['spawned', 'exit-0'])
+    expect(runner.stats().inFlight).toBe(0)
+
+    // The limiter slot was released: the next awaited run is accepted.
+    fakeChildRef = fakeChild()
+    spawnMock.mockReturnValue(fakeChildRef as never)
+    const second = runner.runCaptured({ on: 'SessionStart', run: 'x' }, ctx, undefined, limiter)
+    expect(runner.stats().inFlight).toBe(1)
+    fakeChildRef.emit('close', 0)
+    await expect(second).resolves.toMatchObject({ outcome: 'exit-0' })
+  })
+
+  it('resolves exit-nonzero with the exit code and captured output', async () => {
+    const records: Array<{ outcome: string }> = []
+    const runner = createHookRunner()
+    fakeChildRef = fakeChild()
+    spawnMock.mockReturnValue(fakeChildRef as never)
+
+    const promise = runner.runCaptured(
+      { on: 'SessionStart', run: 'x' },
+      ctx,
+      (record) => records.push(record),
+    )
+    fakeChildRef.stdout.emit('data', Buffer.from('partial out'))
+    fakeChildRef.stderr.emit('data', Buffer.from('boom'))
+    fakeChildRef.emit('close', 2)
+
+    const result = await promise
+    expect(result).toMatchObject({
+      outcome: 'exit-nonzero',
+      exitCode: 2,
+      stdout: 'partial out',
+      stderr: 'boom',
+      error: 'boom',
+    })
+    expect(records.map((r) => r.outcome)).toEqual(['spawned', 'exit-nonzero'])
+  })
+
+  it('retries a non-zero exit and resolves the final attempt stdout', async () => {
+    vi.useFakeTimers()
+    try {
+      const runner = createHookRunner(() => {})
+      const children: ReturnType<typeof fakeChild>[] = []
+      spawnMock.mockImplementation(() => {
+        const child = fakeChild()
+        children.push(child)
+        return child as never
+      })
+      const promise = runner.runCaptured(
+        { on: 'SessionStart', run: 'x', retries: 1, retryDelayMs: 100 },
+        ctx,
+      )
+      children[0]?.stdout.emit('data', Buffer.from('first'))
+      children[0]?.emit('close', 1)
+      expect(spawnMock).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(100)
+      expect(children).toHaveLength(2)
+      children[1]?.stdout.emit('data', Buffer.from('second'))
+      children[1]?.emit('close', 0)
+      await expect(promise).resolves.toMatchObject({ outcome: 'exit-0', exitCode: 0, stdout: 'second' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resolves timeout after terminating the child', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const runner = createHookRunner()
+      fakeChildRef = fakeChild()
+      spawnMock.mockReturnValue(fakeChildRef as never)
+      const promise = runner.runCaptured({ on: 'SessionStart', run: 'x', timeoutMs: 50 }, ctx)
+      fakeChildRef.stdout.emit('data', Buffer.from('before timeout'))
+      vi.advanceTimersByTime(60)
+      expect(fakeChildRef.killed).toBe(true)
+      fakeChildRef.emit('close', null)
+      await expect(promise).resolves.toMatchObject({ outcome: 'timeout', stdout: 'before timeout' })
+    } finally {
+      warnSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('resolves spawn-failed when spawn throws', async () => {
+    const records: Array<{ outcome: string }> = []
+    const runner = createHookRunner()
+    spawnMock.mockImplementation(() => {
+      throw new Error('ENOENT')
+    })
+    const result = await runner.runCaptured(
+      { on: 'SessionStart', run: 'x' },
+      ctx,
+      (record) => records.push(record),
+    )
+    expect(result).toMatchObject({ outcome: 'spawn-failed', stdout: '', stderr: '', error: 'ENOENT' })
+    expect(records.map((r) => r.outcome)).toEqual(['spawn-failed'])
+  })
+
+  it('skips a run rejected by maxConcurrent', async () => {
+    const records: Array<{ outcome: string; error?: string }> = []
+    const runner = createHookRunner()
+    fakeChildRef = fakeChild()
+    spawnMock.mockReturnValue(fakeChildRef as never)
+    const limiter = { id: 'hook:a', max: 1 }
+    const first = runner.runCaptured({ on: 'SessionStart', run: 'x' }, ctx, undefined, limiter)
+    const second = await runner.runCaptured(
+      { on: 'SessionStart', run: 'x' },
+      ctx,
+      (record) => records.push(record),
+      limiter,
+    )
+    expect(second.outcome).toBe('skipped')
+    expect(second.detail).toContain('maxConcurrent')
+    expect(records.map((r) => r.outcome)).toEqual(['skipped'])
+    fakeChildRef.emit('close', 0)
+    await expect(first).resolves.toMatchObject({ outcome: 'exit-0' })
+  })
+
+  it('resolves skipped as soon as the signal aborts, and records the aborted close', async () => {
+    const controller = new AbortController()
+    const records: Array<{ outcome: string }> = []
+    const runner = createHookRunner()
+    fakeChildRef = fakeChild()
+    spawnMock.mockReturnValue(fakeChildRef as never)
+
+    const promise = runner.runCaptured(
+      { on: 'SessionStart', run: 'x' },
+      ctx,
+      (record) => records.push(record),
+      undefined,
+      controller.signal,
+    )
+    expect((spawnMock.mock.calls[0] as [string, { signal?: AbortSignal }])[1].signal).toBe(controller.signal)
+    controller.abort()
+    await expect(promise).resolves.toMatchObject({ outcome: 'skipped', detail: 'aborted', stdout: '' })
+    fakeChildRef.emit('close', null)
+    expect(runner.stats().inFlight).toBe(0)
+    expect(records.map((r) => r.outcome)).toEqual(['spawned', 'skipped'])
+  })
+
+  it('skips an already aborted signal without spawning', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const records: Array<{ outcome: string }> = []
+    const runner = createHookRunner()
+    const result = await runner.runCaptured(
+      { on: 'SessionStart', run: 'x' },
+      ctx,
+      (record) => records.push(record),
+      undefined,
+      controller.signal,
+    )
+    expect(result).toMatchObject({ outcome: 'skipped', detail: 'aborted' })
+    expect(spawnMock).not.toHaveBeenCalled()
+    expect(records.map((r) => r.outcome)).toEqual(['skipped'])
+  })
+})

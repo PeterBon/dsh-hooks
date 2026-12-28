@@ -10,9 +10,32 @@ export interface RunOutcome {
   detail?: string
 }
 
+/** Terminal result of an awaited run, including captured stdout/stderr. */
+export interface CapturedRunResult {
+  outcome: 'exit-0' | 'exit-nonzero' | 'timeout' | 'spawn-failed' | 'skipped'
+  stdout: string
+  stderr: string
+  exitCode?: number
+  durationMs?: number
+  error?: string
+  detail?: string
+}
+
 /** Track in-flight hook runs so a missing parent never outlives teardown. */
 export interface HookRunner {
   run(spec: HookSpec, ctx: HookContext, recordOverride?: RunRecord, limiter?: RunLimiter): RunOutcome
+  /**
+   * Run one hook and resolve with its terminal outcome plus captured stdout
+   * (used by SessionStart `inject: true`). Retries reuse the normal retry
+   * budget; an aborted signal terminates the child and resolves `skipped`.
+   */
+  runCaptured(
+    spec: HookSpec,
+    ctx: HookContext,
+    recordOverride?: RunRecord,
+    limiter?: RunLimiter,
+    signal?: AbortSignal,
+  ): Promise<CapturedRunResult>
   /** Live counters for the web-panel diagnostics. */
   stats(): HookRunnerStats
   dispose(): void
@@ -132,7 +155,8 @@ export function createHookRunner(log: (line: string) => void = console.log, reco
     ctx: HookContext,
     attempt: number,
     recordOverride: RunRecord | undefined,
-    done: (() => void) | undefined,
+    done: ((result: CapturedRunResult) => void) | undefined,
+    signal?: AbortSignal,
   ): RunOutcome {
     if (!spec.run) return { ok: false, reason: 'skipped', detail: 'no run command' }
     // Per-run override replaces the shared sink for this logical run so
@@ -163,12 +187,13 @@ export function createHookRunner(log: (line: string) => void = console.log, reco
         stdio: [useStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         // Hooks are headless: never flash a console window on Windows.
         windowsHide: true,
+        ...(signal === undefined ? {} : { signal }),
       })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       console.warn(`[dsh-hooks] spawn 失败 (${eventLabel(ctx)}): ${detail}`)
       rec?.({ ...base, outcome: 'spawn-failed', error: detail })
-      done?.()
+      done?.({ outcome: 'spawn-failed', stdout: '', stderr: '', error: detail, detail })
       return { ok: false, reason: 'spawn-failed', detail }
     }
 
@@ -201,18 +226,32 @@ export function createHookRunner(log: (line: string) => void = console.log, reco
     child.stderr?.on('data', capture('err'))
 
     child.on('error', (error) => {
+      if (signal?.aborted) return
       console.warn(`[dsh-hooks] 执行出错 (${eventLabel(ctx)}): ${error.message}`)
     })
     child.on('close', (code) => {
       clearTimeout(timer)
       children.delete(child)
+      const stdout = captured.out
+      const stderr = captured.err
+      const durationMs = Date.now() - startedAt
+      if (signal?.aborted && !timedOut) {
+        const detail = 'aborted'
+        rec?.({ ...base, outcome: 'skipped', durationMs, error: detail })
+        done?.({ outcome: 'skipped', detail, stdout, stderr, durationMs })
+        return
+      }
       // Timeouts and external kills (dispose) never retry; only a command
       // that actually ran and exited non-zero does.
       if (timedOut || code === null || code === 0) {
         if (!timedOut && code !== null) {
-          rec?.({ ...base, outcome: 'exit-0', exitCode: 0, durationMs: Date.now() - startedAt })
+          rec?.({ ...base, outcome: 'exit-0', exitCode: 0, durationMs })
+          done?.({ outcome: 'exit-0', exitCode: 0, durationMs, stdout, stderr })
+        } else if (timedOut) {
+          done?.({ outcome: 'timeout', durationMs, stdout, stderr })
+        } else {
+          done?.({ outcome: 'skipped', detail: 'terminated', stdout, stderr, durationMs })
         }
-        done?.()
         return
       }
       if (attempt < retries) {
@@ -220,7 +259,12 @@ export function createHookRunner(log: (line: string) => void = console.log, reco
         log(`[dsh-hooks] hook 退出码 ${code}，${delay}ms 后重试（${attempt + 1}/${retries}）：${eventLabel(ctx)}`)
         const retryTimer = setTimeout(() => {
           pendingRetries.delete(retryTimer)
-          spawnOnce(spec, ctx, attempt + 1, recordOverride, done)
+          if (signal?.aborted) {
+            rec?.({ ...base, outcome: 'skipped', durationMs: Date.now() - startedAt, error: 'aborted' })
+            done?.({ outcome: 'skipped', detail: 'aborted', stdout, stderr, durationMs: Date.now() - startedAt })
+            return
+          }
+          spawnOnce(spec, ctx, attempt + 1, recordOverride, done, signal)
         }, delay)
         retryTimer.unref?.()
         pendingRetries.add(retryTimer)
@@ -229,8 +273,9 @@ export function createHookRunner(log: (line: string) => void = console.log, reco
       const tail = captured.err.trim()
       const detail = tail === '' ? '' : `，stderr：${tail.slice(-400)}`
       console.warn(`[dsh-hooks] hook 退出码 ${code} (${eventLabel(ctx)})${detail}`)
-      rec?.({ ...base, outcome: 'exit-nonzero', exitCode: code, durationMs: Date.now() - startedAt, error: tail.slice(-400) || undefined })
-      done?.()
+      const error = tail.slice(-400) || undefined
+      rec?.({ ...base, outcome: 'exit-nonzero', exitCode: code, durationMs, error })
+      done?.({ outcome: 'exit-nonzero', exitCode: code, durationMs, error, stdout, stderr })
     })
 
     return { ok: true, reason: 'ran' }
@@ -250,6 +295,58 @@ export function createHookRunner(log: (line: string) => void = console.log, reco
     return spawnOnce(spec, ctx, 0, recordOverride, () => releaseSlot(limiter))
   }
 
+  function runCaptured(
+    spec: HookSpec,
+    ctx: HookContext,
+    recordOverride?: RunRecord,
+    limiter?: RunLimiter,
+    signal?: AbortSignal,
+  ): Promise<CapturedRunResult> {
+    if (!spec.run) {
+      return Promise.resolve({ outcome: 'skipped', stdout: '', stderr: '', detail: 'no run command' })
+    }
+    if (limiter !== undefined) {
+      const inFlight = inFlightById.get(limiter.id) ?? 0
+      if (inFlight >= limiter.max) {
+        const detail = `maxConcurrent 达到上限（${limiter.max}），本次触发被丢弃`
+        recordOverride?.({ kind: 'run', event: ctx.event, command: spec.run, sessionId: ctx.sessionId, sessionName: ctx.sessionName, outcome: 'skipped', error: detail })
+        return Promise.resolve({ outcome: 'skipped', stdout: '', stderr: '', detail })
+      }
+      inFlightById.set(limiter.id, inFlight + 1)
+    }
+    if (signal?.aborted) {
+      releaseSlot(limiter)
+      recordOverride?.({ kind: 'run', event: ctx.event, command: spec.run, sessionId: ctx.sessionId, sessionName: ctx.sessionName, outcome: 'skipped', error: 'aborted' })
+      return Promise.resolve({ outcome: 'skipped', stdout: '', stderr: '', detail: 'aborted' })
+    }
+    return new Promise<CapturedRunResult>((resolve) => {
+      let settled = false
+      let removeAbort = (): void => {}
+      const finish = (result: CapturedRunResult): void => {
+        if (settled) return
+        settled = true
+        removeAbort()
+        releaseSlot(limiter)
+        resolve(result)
+      }
+      if (signal !== undefined) {
+        const onAbort = (): void => finish({ outcome: 'skipped', detail: 'aborted', stdout: '', stderr: '' })
+        signal.addEventListener('abort', onAbort, { once: true })
+        removeAbort = () => signal.removeEventListener('abort', onAbort)
+      }
+      try {
+        const outcome = spawnOnce(spec, ctx, 0, recordOverride, finish, signal)
+        if (!outcome.ok) {
+          // spawnOnce already reported spawn-failed through finish/record.
+        }
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        recordOverride?.({ kind: 'run', event: ctx.event, command: spec.run!, sessionId: ctx.sessionId, sessionName: ctx.sessionName, outcome: 'spawn-failed', error: detail })
+        finish({ outcome: 'spawn-failed', stdout: '', stderr: '', error: detail, detail })
+      }
+    })
+  }
+
   function dispose(): void {
     for (const timer of pendingRetries) clearTimeout(timer)
     pendingRetries.clear()
@@ -265,5 +362,5 @@ export function createHookRunner(log: (line: string) => void = console.log, reco
     return { inFlight: children.size, pendingRetries: pendingRetries.size }
   }
 
-  return { run, stats, dispose }
+  return { run, runCaptured, stats, dispose }
 }

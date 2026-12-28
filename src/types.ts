@@ -9,12 +9,32 @@
 export interface AgentLike {
   id: unknown
   /** The live Session (its header cwd scopes project-aware hooks). */
-  session?: { header?: { cwd?: unknown } }
+  session?: {
+    id?: unknown
+    header?: {
+      cwd?: unknown
+      parentSession?: unknown
+      origin?: unknown
+      delegationDepth?: unknown
+      createdAt?: unknown
+      agentPreset?: unknown
+    }
+    events?: unknown
+    snapshotEvents?: unknown
+    ownEvents?: unknown
+    eventAt?: unknown
+  }
+  /** DSH's model-facing context queue (0.2.2+); feature-detected at runtime. */
+  inject?: (message: unknown) => void
 }
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
-    'agent/created'(this: { id: unknown }, payload: { agent: AgentLike }): void
+    'agent/created'(this: { id: unknown }, payload: {
+      agent: AgentLike
+      source?: unknown
+      signal?: AbortSignal
+    }): undefined | Promise<undefined>
     'agent/disposed'(this: { id: unknown }, payload: { agent: AgentLike }): void
     'agent/error'(this: { id: unknown }, payload: {
       agent: AgentLike

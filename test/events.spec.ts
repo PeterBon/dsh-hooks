@@ -12,6 +12,7 @@ import {
   hookFailedContext,
   hookMatches,
   matchFilters,
+  sessionStartContext,
   sessionCreatedContext,
   sessionDisposedContext,
   sessionTitle,
@@ -381,6 +382,68 @@ describe('agent lifecycle contexts', () => {
     expect(agentErrorContext(agent, 1, new Error('boom')).cwd).toBe('/work/repo')
     expect(agentStatusContext(agent, 'running').cwd).toBe('/work/repo')
     expect(agentStatusContext({ id: 's2' }, 'running').cwd).toBeUndefined()
+  })
+
+  it('sessionStartContext passes the host source through and defaults to startup', () => {
+    const agent = { id: 'agent-1', session: { id: 'session-1', header: { cwd: '/work/repo' } } }
+    expect(sessionStartContext(agent, 'resume')).toMatchObject({
+      event: 'SessionStart',
+      sessionId: 'session-1',
+      cwd: '/work/repo',
+      source: 'resume',
+    })
+    for (const source of [undefined, null, '', 42]) {
+      expect(sessionStartContext(agent, source).source).toBe('startup')
+    }
+    expect(sessionStartContext(agent, 'compact').source).toBe('compact')
+  })
+
+  it('sessionStartContext falls back to the agent id and omits lineage without a header', () => {
+    const ctx = sessionStartContext({ id: 'agent-only' }, 'resume')
+    expect(ctx).toMatchObject({ event: 'SessionStart', sessionId: 'agent-only', source: 'resume' })
+    expect(ctx.cwd).toBeUndefined()
+    expect(ctx.sessionName).toBeUndefined()
+    expect(ctx.subagent).toBeUndefined()
+    expect(ctx.parentSessionId).toBeUndefined()
+    expect(ctx.delegationDepth).toBeUndefined()
+    expect(ctx.sessionCreatedAt).toBeUndefined()
+    expect(ctx.agentPreset).toBeUndefined()
+  })
+
+  it('sessionStartContext carries title and session header lineage', () => {
+    const agent = {
+      id: 'agent-child',
+      session: {
+        id: 'session-child',
+        header: {
+          cwd: '/work/child',
+          parentSession: 'parent-1',
+          origin: 'subagent',
+          delegationDepth: 2,
+          createdAt: 123456,
+          agentPreset: 'research',
+        },
+        events: [titleEvent(1, 'Child session')],
+      },
+    }
+    expect(sessionStartContext(agent, 'startup')).toMatchObject({
+      event: 'SessionStart',
+      sessionId: 'session-child',
+      sessionName: 'Child session',
+      cwd: '/work/child',
+      source: 'startup',
+      subagent: true,
+      parentSessionId: 'parent-1',
+      delegationDepth: 2,
+      sessionCreatedAt: 123456,
+      agentPreset: 'research',
+    })
+    const main = sessionStartContext(
+      { id: 'a', session: { id: 's', header: { cwd: '/w', origin: 'main' } } },
+      'startup',
+    )
+    expect(main.subagent).toBe(false)
+    expect(main.parentSessionId).toBeUndefined()
   })
 })
 

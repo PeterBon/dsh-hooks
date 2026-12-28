@@ -243,6 +243,7 @@ export function describeHooks(hooks: readonly HookSpec[]) {
         : Object.fromEntries(Object.entries(hook.match).map(([field, re]) => [field, matchText(re)])),
     projects: hook.projects === undefined ? undefined : [...hook.projects],
     run: hook.run,
+    inject: hook.inject,
     notify:
       hook.notify === undefined || hook.notify === null
         ? undefined

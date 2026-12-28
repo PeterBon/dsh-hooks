@@ -9,7 +9,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import YAML from 'yaml'
-import { HOOK_EVENTS, TURN_END_REASONS } from './config.js'
+import { HOOK_EVENTS, TURN_END_REASONS, validateHookInject } from './config.js'
 import { compileProjectMatcher } from './project-scope.js'
 
 /** Wire shape for one hook as the settings panel sends it (string regexes). */
@@ -19,6 +19,7 @@ export interface HookWireSpec {
   match?: Record<string, string>
   projects?: string[]
   run?: string
+  inject?: boolean
   notify?: { channel: 'webhook' | 'desktop' | 'feishu'; url?: string; slack?: boolean } | null
   input?: 'env' | 'stdin'
   timeoutMs?: number
@@ -70,6 +71,8 @@ export function validateHookWire(hooks: HookWireSpec[]): string | null {
     if (hasRun === hasNotify) {
       return `${label}：run 与 notify 必须且只能声明一个`
     }
+    const injectError = validateHookInject(hook, label)
+    if (injectError !== null) return injectError
     if (hasNotify && !['webhook', 'desktop', 'feishu'].includes(hook.notify!.channel)) {
       return `${label}：无效通知渠道 ${hook.notify!.channel}`
     }

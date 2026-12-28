@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Config, HOOK_EVENTS, TURN_END_REASONS } from '../src/config.js'
+import { Config, HOOK_EVENTS, TURN_END_REASONS, validateHookInject } from '../src/config.js'
 
 describe('Config schema', () => {
   it('accepts an empty hooks list', () => {
@@ -64,6 +64,8 @@ describe('Config schema', () => {
     expect(HOOK_EVENTS).toContain('turn/end')
     expect(HOOK_EVENTS).toContain('approval/asked')
     expect(HOOK_EVENTS).toContain('agent/error')
+    expect(HOOK_EVENTS).toContain('SessionStart')
+    expect(HOOK_EVENTS).toHaveLength(19)
   })
 
   it('declares and accepts every synthetic event', () => {
@@ -199,5 +201,38 @@ describe('Config schema', () => {
     expect(() =>
       Config({ hooks: [{ on: 'tool/result', match: { toolDurationMs: { gt: 'many' } }, run: 'x' }] }),
     ).toThrow()
+  })
+
+  it('accepts SessionStart and defaults inject to false', () => {
+    const plain = Config({ hooks: [{ on: 'SessionStart', run: 'echo hi' }] })
+    expect(plain.hooks?.[0]).toMatchObject({ on: 'SessionStart', run: 'echo hi', timeoutMs: 10000 })
+    expect(plain.hooks?.[0]?.inject).toBe(false)
+    const injected = Config({ hooks: [{ on: 'SessionStart', run: 'echo hi', inject: true }] })
+    expect(injected.hooks?.[0]?.inject).toBe(true)
+  })
+})
+
+describe('validateHookInject', () => {
+  it('accepts unset/false injection and valid SessionStart + run declarations', () => {
+    expect(validateHookInject({ on: 'turn/end', run: 'x' }, 'hook #1')).toBeNull()
+    expect(validateHookInject({ on: 'turn/end', run: 'x', inject: false }, 'hook #1')).toBeNull()
+    expect(validateHookInject({ on: 'SessionStart', run: 'x', inject: true }, 'hook #1')).toBeNull()
+    expect(
+      validateHookInject({ on: 'SessionStart', run: 'x', inject: true, debounceMs: 0 }, 'hook #1'),
+    ).toBeNull()
+  })
+
+  it('rejects invalid injection declarations with hook-labelled errors', () => {
+    expect(validateHookInject({ on: 'turn/end', run: 'x', inject: true }, 'hook #2')).toContain('hook #2')
+    expect(validateHookInject({ on: 'turn/end', run: 'x', inject: true }, 'hook #2')).toContain('SessionStart')
+    expect(
+      validateHookInject({ on: 'SessionStart', run: 'x', notify: { channel: 'desktop' }, inject: true }, 'hook #1'),
+    ).toContain('notify')
+    expect(validateHookInject({ on: 'SessionStart', inject: true }, 'hook #1')).toContain('run')
+    expect(validateHookInject({ on: 'SessionStart', run: '   ', inject: true }, 'hook #1')).toContain('run')
+    expect(
+      validateHookInject({ on: 'SessionStart', run: 'x', debounceMs: 100, inject: true }, 'hook #1'),
+    ).toContain('debounceMs')
+    expect(validateHookInject({ on: 'SessionStart', run: 'x', inject: 'yes' as never }, 'hook #1')).toContain('布尔')
   })
 })

@@ -71,6 +71,13 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
         enabled: false               # 可选：停用但不删除（跳过派发）
         cwd: 'session'               # 可选：在会话工作目录执行
         run: 'node examples/log-turn.mjs'
+      - on: 'SessionStart'
+        match:
+          source: '^(startup|resume)$'
+          subagent: '^false$'
+        inject: true                 # 仅 SessionStart + run：把 stdout 注入模型上下文
+        timeoutMs: 5000              # 可选：建议保持较短
+        run: 'node examples/session-context.mjs'
 ```
 
 ### 系统提示指引（`guidance`）
@@ -102,6 +109,7 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
 | `match` | 字段 → 正则或数值比较，全部匹配才触发；字段为上下文键（`tool`/`sessionName`/`sessionId`/`error`/`source`/`cwd`/`content`/`reason`/`turn`/`durationMs`/`toolDurationMs`…），上下文中不存在的字段视为不匹配。正则匹配字段的字符串表示；数值比较（`{ gt: 10000 }` 或 `'>10000'`，支持 `gt`/`gte`/`lt`/`lte`/`eq` 组合）只对数字字段生效，非数字字段上的比较永不匹配 | 不过滤 |
 | `run` | 通过系统 shell 执行的命令（与 `notify` 二选一） | 二选一必填 |
 | `notify` | 内置通知（与 `run` 二选一）：`channel: webhook`（HTTP JSON，`url` 可省略用 `DSH_HOOKS_WEBHOOK_URL`，`slack: true` 换单行摘要）、`channel: desktop`（系统气泡/toast）或 `channel: feishu`（用扫码流程写入的凭据直接发飞书卡片，**无需外部脚本**；见「飞书通知」一节） | 二选一必填 |
+| `inject` | 仅 `SessionStart` + `run` 可用的显式 opt-in：`true` 时在 `agent/created` 的串行监听器里等待命令结束，把 stdout 合并为一条待处理模型上下文消息；不能与 `notify` 或 `debounceMs > 0` 共用。详见「SessionStart 与上下文注入」 | `false` |
 | `input` | `env` 只传 `DSH_HOOK_*` 环境变量；`stdin` 额外把完整上下文 JSON 写入命令标准输入 | `env` |
 | `timeoutMs` | 单次执行超时（毫秒），超时终止进程树；notify 的 webhook 通道用它作为**单次请求**超时（默认 10000），桌面通道是本地气泡（脚本本身要显示约 9 秒）故不适用 | 10000 |
 | `retries` | 非零退出码的重试次数（spawn 失败与超时不重试） | 0 |
@@ -128,17 +136,20 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
 | `session/created` | 会话发布 | 会话 id、cwd |
 | `session/disposed` | 会话离开注册表 | 会话 id、cwd |
 | `agent/created` | Agent 发布 | 会话 id |
+| `SessionStart` | Agent 创建 / 恢复（与 `agent/created` 来自同一个宿主事件；DSH 0.4.0-rc.1 实际发出 `startup` / `resume`，`clear` / `compact` 已保留但当前尚无发出方） | `source`、会话标题、cwd、会话血缘字段（`subagent` / `parentSessionId` / `delegationDepth` / `sessionCreatedAt` / `agentPreset`）；`inject: true` 时 stdout 注入模型上下文 |
 | `agent/disposed` | Agent 离开注册表 | 会话 id |
 | `agent/error` | Agent 循环报错 | 错误文本 |
 | `agent/status` | Agent 状态切换 | 状态 |
 | `hook/failed` | 同一 hook 连续失败达到 `failedAlertThreshold`（默认 3；合成事件，从结果流发射） | 失败 hook 摘要、连续失败次数 |
 | `usage/daily` | 本地日历日翻篇后的下一个事件（合成事件，无定时器）：报告刚结束那一天的 token 用量 | 覆盖日期、当日回合数、贡献会话数、当日 token 明细 |
 
+以上共 19 类事件；同一个 `agent/created` 宿主事件会先驱动 `agent/created` hooks，再驱动 `SessionStart` hooks，原 `agent/created` 配置不受影响。
+
 `turn/end` 的 `when` 匹配结束原因（`completed`、`error`、`aborted`、`blocked`、`max-tokens`、`interrupted`、`forked`）；其他事件的 hook 无条件执行。其中 `forked` 只由 fork seed 构造产生（agent loop 不会发射），因此 `when: forked` 只会在重放 fork seed 时命中。
 
 ## 命令执行
 
-- 每个命中的 hook 通过系统 shell 执行 `run`，**fire-and-forget**：失败只 `console.warn`、默认不重试、绝不阻塞 agent 循环。命令的 stdout/stderr 会被捕获（各 64 KiB 上限），非零退出码时把 stderr 尾部写进告警日志。
+- 每个命中的 hook 通过系统 shell 执行 `run`，**fire-and-forget**：失败只 `console.warn`、默认不重试、绝不阻塞 agent 循环。命令的 stdout/stderr 会被捕获（各 64 KiB 上限），非零退出码时把 stderr 尾部写进告警日志。唯一显式例外是 `SessionStart` + `inject: true`：在 Agent 创建时串行等待（仍需逐 hook opt-in，且 fail-open，失败绝不阻断创建，见「SessionStart 与上下文注入」）。
 - **重试**（`retries` / `retryDelayMs`）对两个执行通道都生效，都是「首次尝试之后再重试 N 次」、间隔按 `retryDelayMs` 逐次翻倍（默认 500ms，**上限 30 秒**，避免一次触发在退避里挂几分钟）；**插件卸载（重启/重载 profile）会立即中止进行中的重试**（含退避等待与在途请求），历史里记为 `skipped` 而不是失败：
   - `run`：只重试**非零退出码**（spawn 失败与超时不重试）。
   - `notify` 的 webhook 渠道：重试**传输失败**（连接被重置、超时）与 HTTP **408 / 429 / 5xx**；其余 4xx 表示请求本身有问题，不重试。**默认 `retries: 0` 表示只尝试一次**——0.13 之前 webhook 曾硬编码「传输失败自动再试一次」，现在这层兜底已并入 `retries`，需要它的老配置请显式写 `retries: 1`。
@@ -160,7 +171,7 @@ dsh plugin --profile web add github:PeterBon/dsh-hooks
 | `DSH_HOOK_TOOL_ERROR` | 工具失败标识 `名称: 代码`（tool/result 出错时） |
 | `DSH_HOOK_TOOL_ERROR_REASON` | 宿主在失败标识旁给出的人类可读原因（tool/result 出错且宿主提供了 `reason` 时） |
 | `DSH_HOOK_TOOL_DURATION_MS` | 工具执行耗时毫秒（tool/result；配对 tool/call 丢失时无此变量） |
-| `DSH_HOOK_SOURCE` | 消息 / 标题来源 kind（`user`、`plugin`、`fallback`、`provider`…） |
+| `DSH_HOOK_SOURCE` | 消息 / 标题来源 kind（`user`、`plugin`、`fallback`、`provider`…）；`SessionStart` 时为开始来源 `startup` / `resume`（宿主未来还可能给出 `clear` / `compact`） |
 | `DSH_HOOK_DURATION_MS` | 回合耗时毫秒（turn/end） |
 | `DSH_HOOK_STATUS` | Agent 状态（agent/status） |
 | `DSH_HOOK_ERROR` | 错误文本（agent/error，以及 turn/end 出错时的失败详情） |
@@ -325,10 +336,35 @@ hooks:
 - 仅当会话 `cwd` 命中 `projectHooks` 信任列表时才读取该目录下的 `.dsh/hooks.yml`；未列出的仓库即使带有该文件也完全不会读取或执行。
 - 顺序：profile hooks 在前，项目文件 hooks 按文档顺序追加在后；历史记录中的 `hookIndex` 也按合并后的顺序编号（项目文件 hooks 接在 profile hooks 数量之后）。
 - 缺失文件 = 空作用域；插件**从不创建** `.dsh` 目录或 hooks 文件。
-- 项目文件走与 profile 配置相同的 schema 校验（事件、`when`、正则、通知渠道、数值选项、`projects`），并额外要求每条 hook 必须且只能声明 `run` 或 `notify` 之一。无效 YAML 或校验失败只禁用该项目的 hooks，profile hooks 照常运行，并在日志里按文件版本只告警一次。
+- 项目文件走与 profile 配置相同的 schema 校验（事件、`when`、正则、通知渠道、数值选项、`projects`、`inject`），并额外要求每条 hook 必须且只能声明 `run` 或 `notify` 之一。受信任项目文件同样允许 `SessionStart` + `inject: true`（信任边界与命令权限相同）；非法 `inject` 声明（非 `SessionStart`、与 `notify` 共用、无 `run`、`debounceMs > 0`）会让整个项目文件被忽略。无效 YAML 或校验失败只禁用该项目的 hooks，profile hooks 照常运行，并在日志里按文件版本只告警一次。
 - 文件按 mtime/size 缓存；修改项目文件后下一次事件自动生效，无需重启。
 - 项目文件 hooks 不在 Web 设置页的 hooks 列表/编辑器中显示（编辑器只管理 profile 的 `cordis.patch.yml`），项目文件自身可手动编辑。
 - 安全说明：这是有意默认关闭的信任边界——克隆/打开任意仓库本身不会执行任何项目文件里的命令；只有维护者在 profile 的 `projectHooks` 显式列出该项目根（或受控的 glob 范围）后才会加载。
+
+### SessionStart 与上下文注入（inject）
+
+`SessionStart` 在 Agent 创建 / 恢复时触发，与既有 `agent/created` 来自同一个宿主事件。`source` 直接透传宿主 `agent/created` payload 的 `startup` / `resume` / `clear` / `compact`；DSH 0.4.0-rc.1 实际只发出 `startup` 与 `resume`，其余取值已保留，未来宿主发出时无需改插件。子代理创建同样会触发 `SessionStart`；如只想在顶层会话注入，用 `match: { subagent: '^false$' }`（或用 `projects` / `match.cwd` 收窄项目）。会话血缘字段（`subagent`、`parentSessionId`、`delegationDepth`、`sessionCreatedAt`、`agentPreset`）与 `DSH_HOOK_*` 变量在 `SessionStart` 上照常可用。
+
+未设置 `inject: true` 的 `SessionStart` hooks 与其他事件一样保持 fire-and-forget。只有显式的 `SessionStart` + `run` + `inject: true` 才进入注入流程：
+
+```yaml
+- on: 'SessionStart'
+  match:
+    source: '^(startup|resume)$'
+    subagent: '^false$'
+  inject: true
+  timeoutMs: 5000
+  run: 'node scripts/session-context.mjs'
+```
+
+- **配置约束**：`inject` 默认 `false`；只能用于 `SessionStart` 且必须与 `run` 搭配，不能与 `notify` 共用，也不能设置 `debounceMs > 0`。非法声明会在插件加载 / `dry-run` 加载配置 / 项目文件校验 / Web 设置页保存时明确报错。受信任的项目级 `.dsh/hooks.yml` 同样允许 `inject: true`；未受信任的项目文件不会加载。
+- **等待与合并**：存在匹配的 `inject: true` hook 时，插件在 `agent/created` 的串行监听器里按合并后的运行时顺序（profile hooks 在前，受信任项目文件 hooks 在后）**依次等待**每个 hook 结束，只收集退出码为 `0` 且去掉首尾空白后非空的 stdout，最后合并为**一条**消息通过 `agent.inject(message)` 注入。消息正文按 hook 顺序加标题：`[dsh-hooks SessionStart hook #N]` 换行后接该 hook 的 stdout，多个块之间空一行；`#N` 与合并运行时列表 / 历史 `hookIndex` 编号一致。没有任何有效输出时不注入。
+- **消息形状**：`{ id, role: 'user', content: [{ type: 'text', text }], source: { kind: 'dsh-hooks', form: 'notice', summary } }`（构建后冻结）；`summary` 形如 `SessionStart hook output (2 hooks)`。插件按 DSH `createUserMessage` 的形状自行构造消息，不新增 `dsh-llm` 运行时依赖；运行时探测 `agent.inject`，宿主不提供时只告警并跳过，不影响会话创建。
+- **不唤醒空闲 Agent**：使用 `agent.inject()`（不是 `followup()`）——消息进入 DSH 的 next-step 待处理队列，不会自行开启新回合；下一次被 `followup` / `steer` 唤醒并接纳 step 时进入模型上下文。通常首个被接纳 step 的 user-role 批次顺序为：**SessionStart 注入上下文 → 用户 prompt → AGENTS.md 基线 → runtime context**（AGENTS.md 在首个 pre-step 才读取，因此 hook 在创建阶段完成的 checkout 更新可被新会话直接读到）。注入是会话 inbox 里的持久待处理消息：宿主取消且未保留 inbox 时可能丢弃，恢复会话时未消费的注入也可能仍在队列；插件不做跨 `SessionStart` 去重，遵循宿主 inbox 语义。
+- **输出上限与失败语义（fail-open）**：每个 inject hook 的 stdout 单独按 UTF-8 字节截断到 16 KiB（在字符边界截断），超限时追加 `…[dsh-hooks] output truncated to 16384 bytes` 标记；`timeoutMs` 默认 10s，超时终止进程树；`retries` 等既有执行选项照常生效。spawn 失败、超时、非零退出、空输出、`agent.inject()` 不可用或抛错都只记录告警/历史，**绝不注入失败输出，也绝不 reject、不阻断 Agent 会话创建**（失败历史/告警仍按普通运行记录）。
+- **取消与卸载**：等待期间尊重宿主 `agent/created` 的 `payload.signal`（初始化被取消）以及插件卸载/重载，立即中止子进程并放弃注入（历史记 `skipped`），监听器正常 resolve。
+- **安全**：开启 `inject` 后 hook 的 stdout 会成为模型可见的 user-role 上下文，是 prompt injection 面；只配置你信任的脚本，尤其注意受信任项目级 `.dsh/hooks.yml` 里的 `inject`。stdout 会进入会话记录/模型上下文，不要输出 secret；16 KiB 上限按单个 hook 计。`inject: true` 会在 Agent 创建时阻塞直到该 hook 完成，请保持命令快速并显式设置较短的 `timeoutMs`。
+- **验证方式**：`dsh-hooks dry-run SessionStart --field source=resume` 默认以 `source=startup` 和会话血缘字段模拟；`--execute` 会等待 inject 命令结束并打印带上限的 stdout 预览，但明确提示没有 live agent 会话、不会真正注入模型。Web 设置页「手动测试」的「执行」会真实运行 hook，同样没有 live agent 会话，不会注入。真实注入只在 DSH 创建/恢复 Agent 时发生。Web 编辑器在事件为 `SessionStart` 且动作为 `run` 时，于「高级选项」提供 `inject` 开关并在保存前校验约束，hook 列表显示「注入」徽章。
 
 ### turn/start 的触发内容
 
@@ -405,9 +441,10 @@ dsh-hooks dry-run turn/end --reason completed --profile web
 # 共 1 个 hook 会触发。加 --execute 实际执行（真实副作用！）
 
 dsh-hooks dry-run tool/call --tool ssh_exec --execute   # 端到端真跑匹配的 hook
+dsh-hooks dry-run SessionStart --field source=resume --field subagent=false   # 模拟恢复会话
 ```
 
-`--execute` 会**等到匹配的 hook 子进程结束再退出**，并在报告里打印每个 hook 的真实结果（`↳ … —— exit-0 · 退出码 0 · 998ms`，非零退出、超时、spawn 失败同样如实打印，stderr 超长会截断）；等待上限 60 秒，超时会提示仍在运行的 hook 数。这样它可以直接当「通知是否真的送达」的回归工具——如果只想知道会不会触发，不要加 `--execute`。
+`--execute` 会**等到匹配的 hook 子进程结束再退出**，并在报告里打印每个 hook 的真实结果（`↳ … —— exit-0 · 退出码 0 · 998ms`，非零退出、超时、spawn 失败同样如实打印，stderr 超长会截断）；等待上限 60 秒，超时会提示仍在运行的 hook 数。这样它可以直接当「通知是否真的送达」的回归工具——如果只想知道会不会触发，不要加 `--execute`。`SessionStart` 的 `inject: true` hook 在 `--execute` 下同样会等待并展示带上限的 stdout 预览，但 dry-run 没有 live agent 会话，报告会明确提示「仅预览，未注入模型上下文」。
 
 **模拟上下文字段**：数字、字符串、布尔三类已文档化的上下文都可以给定值，用来验证对应的 `match`：
 
@@ -418,6 +455,7 @@ dsh-hooks dry-run tool/result --tool-duration-ms 15000
 dsh-hooks dry-run usage/daily --field usageCacheReadTokens=90000   # 通用写法：--field <名>=<值>
 dsh-hooks dry-run user/message --field subagent=true --field parentSessionId=parent-1 \
   --field agentPreset=standard --field source=agent
+dsh-hooks dry-run SessionStart --field source=resume --field subagent=true
 ```
 
 可模拟字段：
@@ -428,7 +466,7 @@ dsh-hooks dry-run user/message --field subagent=true --field parentSessionId=par
 
 非白名单字段或类型不符的值不会被静默丢弃——报告里会列出「已忽略无法模拟的字段」（数字必须是有限数值，字符串必须是字符串，布尔只接受布尔值或 CLI 字面量 `true`/`false`）。
 
-模拟上下文与运行时保持一致：`turn/end` 一定带 `runningSubagents`（默认 0），所以 README 推荐的 `match: { runningSubagents: '^0$' }` 在 dry-run 里也能命中；带会话头的事件（`turn/*`、`step/end`、`tool/*`、`user/message`、`session/title`、`approval/*`、`session/created|disposed`、`tree/settled`）默认带顶层会话的 `subagent=false`、`delegationDepth=0`、`sessionCreatedAt`（当前时间），`parentSessionId` / `agentPreset` 默认缺省，可用 `--field` 覆盖来模拟子代理血缘；`user/message` 默认 `source=user`，`session/title` 默认 `source=fallback`；`usage/daily` 带「昨天」与非零 token 明细；`hook/failed`、`usage/daily` 与 `agent/*` 不伪造会话头字段（这些事件的真实上下文本来就不带）。`cwd` 默认是当前进程目录，可用 `dsh-hooks dry-run user/message --cwd /path/to/repo` 或 `--field cwd=/path/to/repo` 覆盖（也是 `fields.cwd` / TESTER API 的字符串字段），用来验证 hook 的 `projects` 作用域。
+模拟上下文与运行时保持一致：`turn/end` 一定带 `runningSubagents`（默认 0），所以 README 推荐的 `match: { runningSubagents: '^0$' }` 在 dry-run 里也能命中；带会话头的事件（`turn/*`、`step/end`、`tool/*`、`user/message`、`session/title`、`approval/*`、`session/created|disposed`、`SessionStart`、`tree/settled`）默认带顶层会话的 `subagent=false`、`delegationDepth=0`、`sessionCreatedAt`（当前时间），`parentSessionId` / `agentPreset` 默认缺省，可用 `--field` 覆盖来模拟子代理血缘；`user/message` 默认 `source=user`，`session/title` 默认 `source=fallback`，`SessionStart` 默认 `source=startup`（`--field source=resume` 等可覆盖）；`usage/daily` 带「昨天」与非零 token 明细；`hook/failed`、`usage/daily` 与 `agent/*` 不伪造会话头字段（这些事件的真实上下文本来就不带）。`cwd` 默认是当前进程目录，可用 `dsh-hooks dry-run user/message --cwd /path/to/repo` 或 `--field cwd=/path/to/repo` 覆盖（也是 `fields.cwd` / TESTER API 的字符串字段），用来验证 hook 的 `projects` 作用域。
 
 `dry-run` 直接读 profile 的 `cordis.patch.yml`（`id: dsh-hooks` 配置块），配置校验（非法正则等）会在这一步报错。
 
@@ -440,10 +478,10 @@ dsh-hooks dry-run user/message --field subagent=true --field parentSessionId=par
 
 - **状态徽章**：插件版本、运行中的 profile、hook 数、历史条数，以及运行诊断（正在执行的 hook 数、失败数——失败徽章可点击，直接打开只看失败的执行历史）
 - **profile 选择器**：卡片顶部的下拉框（只列出已有的 profile，运行中的标为「（运行中）」并优先排序），决定编辑器 / 飞书连接 / 保存写到哪个 profile；选择与运行中不同时会提示「只改目标 profile」
-- **手动测试**（默认折叠，展开状态记忆于 localStorage）：选事件（18 类）+ reason/tool（reason 下拉给出 `turn/end` 的常见取值）并可在「模拟数字字段」里填入 `runningSubagents` / `durationMs` / usage 输入输出等数值上下文；会话类事件默认带顶层会话的 `subagent=false`、`delegationDepth=0`、`sessionCreatedAt`（`user/message` / `session/title` 还带默认 `source`），所以 `match: { subagent: '^false$' }` 这类过滤无需手动填值即可命中，子代理血缘可在接口 `fields` 里覆盖；「模拟」看逐 hook 匹配报告，「执行」真实触发（会二次确认）；切换输入自动清空旧结果，请求失败会就地显示错误
+- **手动测试**（默认折叠，展开状态记忆于 localStorage）：选事件（19 类）+ reason/tool（reason 下拉给出 `turn/end` 的常见取值）并可在「模拟数字字段」里填入 `runningSubagents` / `durationMs` / usage 输入输出等数值上下文；会话类事件默认带顶层会话的 `subagent=false`、`delegationDepth=0`、`sessionCreatedAt`（`user/message` / `session/title` / `SessionStart` 还带默认 `source`），所以 `match: { subagent: '^false$' }` 这类过滤无需手动填值即可命中，子代理血缘可在接口 `fields` 里覆盖；「模拟」看逐 hook 匹配报告，「执行」真实触发（会二次确认）；切换输入自动清空旧结果，请求失败会就地显示错误。手动测试没有 live agent 会话：`SessionStart` 的 `inject: true` hook 只执行命令，不会真正注入模型上下文
 - **通知渠道测试**（默认折叠）：向 webhook（可选 Slack 摘要）/ desktop / feishu 渠道发一条测试通知，显示发送内容预览；已连接飞书时渠道默认选中 feishu
 - **飞书通知**：网页内扫码连接飞书——显示二维码（含有效期倒计时、可取消），扫码后自动创建应用、写入凭据与 hook 配置；已连接后显示应用摘要，可一键发送测试卡片、调整卡片截断长度（50–5000 字符，默认 300，带正文预览）、重新扫码换绑或断开连接（内联确认，可勾选一并移除飞书 hooks）。飞书凭据在 `DSH_HOME` 里全 profile 共享，而 hooks 是 profile 级的，所以**已连接但当前 profile 没有任何飞书 hook**时会显示警告，并可**追加**缺少的常用 5 条 hook（保留已有 hook）；状态刷新失败时不会退化成「未连接」表单，避免误触重新扫码覆盖凭据
-- **当前 hooks**：只读清单（事件/when/match/run/notify + 超时重试参数），一键「复制 YAML」或「历史」（跳到该 hook 的执行记录）；点「编辑」进入表单编辑器，增删改 hook 后写回 `cordis.patch.yml`（自动备份原文件、写前校验正则与 run/notify 二选一，保存即热加载）。高频参数收进每条 hook 的「高级选项」，默认只露出事件 / when / 动作。每个 hook 的「动作」下拉可选 `执行命令（run）`、`通知 webhook`、`通知 desktop` 或 `通知 feishu`（用扫码写入的凭据，不需要脚本）
+- **当前 hooks**：只读清单（事件/when/match/run/notify + 超时重试参数，`inject: true` 显示「注入」徽章），一键「复制 YAML」或「历史」（跳到该 hook 的执行记录）；点「编辑」进入表单编辑器，增删改 hook 后写回 `cordis.patch.yml`（自动备份原文件、写前校验正则与 run/notify 二选一，保存即热加载）。高频参数收进每条 hook 的「高级选项」，默认只露出事件 / when / 动作；`SessionStart` + `run` 的 `inject` 开关也在「高级选项」里（仅 `SessionStart` + `run` 允许，保存前校验）。每个 hook 的「动作」下拉可选 `执行命令（run）`、`通知 webhook`、`通知 desktop` 或 `通知 feishu`（用扫码写入的凭据，不需要脚本）
 - **执行历史时间线**：位于分区底部、**默认折叠**（展开状态记忆于 localStorage），只在展开时拉取并 5 秒刷新（折叠时不请求 200 条）。展开后可按**事件 / 结果 / 会话 / 只看失败**过滤，也可从某条 hook 的「历史」按钮带入 `hook #N` 过滤（条件同样记忆在 localStorage，附「显示 N / 共 M 条」计数与「清空过滤」）；每条记录显示时间（跨天带日期）、hook 编号、耗时、退出码，长错误可展开，并可把当前视图**导出为 JSONL**（与磁盘上的 `history.jsonl` 同格式，文件名带本地时间戳）——面板一次拉取最近 200 条，过滤在浏览器侧完成
 
 CLI/headless 环境完全不受影响：浏览器半只在 web 加载，核心零 UI 运行时依赖。
@@ -640,11 +678,11 @@ dsh-hooks feishu-test                  # 用已存凭据发送测试卡片验证
 
 ## 安全
 
-Hook 会以 dsh 进程的权限执行任意命令，只配置你信任的命令。Secret 放环境变量或 dsh 凭据存储——永远不要写进 `cordis.patch.yml`。
+Hook 会以 dsh 进程的权限执行任意命令，只配置你信任的命令。Secret 放环境变量或 dsh 凭据存储——永远不要写进 `cordis.patch.yml`。开启 `SessionStart` 的 `inject: true` 后，hook 的 stdout 会作为模型可见的 user-role 上下文进入会话，是 prompt injection 面：只允许你信任的 profile 配置与显式信任的项目文件使用 `inject`，不要从不可信来源生成注入内容，也不要在 stdout 输出密钥。
 
 ## 设计
 
-遵循 dsh 插件约定：`dsh.bundle.patch` 挂载插件行；插件监听持久 `session/event` firehose 与 agent 生命周期事件；发射是不可逆副作用，补偿而非阻塞（失败仅警告、绝不阻塞 agent 循环；默认不重试，只有显式配置 `retries` 才对非零退出重试）。
+遵循 dsh 插件约定：`dsh.bundle.patch` 挂载插件行；插件监听持久 `session/event` firehose 与 agent 生命周期事件；发射是不可逆副作用，补偿而非阻塞（失败仅警告、绝不阻塞 agent 循环；默认不重试，只有显式配置 `retries` 才对非零退出重试）。唯一会等待的路径是显式 opt-in 的 `SessionStart` + `inject: true`（在 Agent 创建时串行等待，但同样 fail-open，失败绝不阻断创建）。
 
 ## 开发
 

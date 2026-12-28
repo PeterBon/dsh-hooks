@@ -21,6 +21,7 @@ export interface HookDescriptor {
   match?: Record<string, string>
   projects?: string[]
   run?: string
+  inject?: boolean
   notify?: { channel: 'webhook' | 'desktop' | 'feishu'; url?: string; slack?: boolean }
   input?: 'env' | 'stdin'
   timeoutMs?: number
@@ -39,6 +40,7 @@ export interface HookWireSpec {
   match?: Record<string, string>
   projects?: string[]
   run?: string
+  inject?: boolean
   notify?: { channel: 'webhook' | 'desktop' | 'feishu'; url?: string; slack?: boolean } | null
   input?: 'env' | 'stdin'
   timeoutMs?: number
